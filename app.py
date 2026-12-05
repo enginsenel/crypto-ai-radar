@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import os, sqlite3, time
+import os, sqlite3, time, threading
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -218,6 +218,27 @@ def history(symbol,horizon,n=12):
 def performance(symbol,horizon):
     con=db(); rows=con.execute("SELECT correct FROM predictions WHERE symbol=? AND horizon=? AND correct IS NOT NULL",(symbol,horizon)).fetchall(); con.close()
     vals=[int(r["correct"]) for r in rows]; return {"evaluated":len(vals),"accuracy":sum(vals)/len(vals) if vals else None}
+
+def warm_btc_4h():
+    try:
+        df=fetch_klines("BTCUSDT",30000)
+        model=train_model("BTCUSDT","4h",df)
+        print("MODEL_WARMUP BTCUSDT 4h", {
+            "samples":model["samples"],
+            "raw_candles":model["raw_candles"],
+            "features":model["feature_count"],
+            "accuracy":round(model["accuracy"],4),
+            "balanced_accuracy":round(model["balanced_accuracy"],4),
+            "high_conf_accuracy":None if model["high_conf_accuracy"] is None else round(model["high_conf_accuracy"],4),
+            "high_conf_count":model["high_conf_count"],
+            "precision":{k:round(v,4) for k,v in model["precision"].items()},
+        }, flush=True)
+    except Exception as e:
+        print(f"MODEL_WARMUP_ERROR {type(e).__name__}: {e}", flush=True)
+
+@app.on_event("startup")
+def startup_warmup():
+    threading.Thread(target=warm_btc_4h,daemon=True).start()
 
 @app.get("/")
 def home(): return FileResponse(ROOT/"index.html")
