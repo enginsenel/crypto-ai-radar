@@ -42,6 +42,8 @@ SCAN_RUNNING=False
 LAST_SCAN=None
 BACKTEST_CACHE={"data":None,"created_at":0}
 BACKTEST_TTL=6*60*60
+BACKTEST_RUNNING=False
+BACKTEST_LOCK=threading.Lock()
 
 def db():
     con=sqlite3.connect(DB_PATH,check_same_thread=False)
@@ -293,9 +295,11 @@ def dashboard_payload():
     cum=1.0
     for h in perf:
         cum*=1+h["avg_return"]; h["cumulative_return"]=cum-1
-    bt=None
-    try: bt=walk_forward_backtest()
-    except Exception as e: bt={"error":f"{type(e).__name__}: {e}","points":[]}
+    bt=BACKTEST_CACHE["data"]
+    if bt is None and not BACKTEST_RUNNING:
+        threading.Thread(target=refresh_backtest,daemon=True).start()
+    if bt is None:
+        bt={"status":"warming","points":[]}
     return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf,"heatmap":heatmap,"backtest":bt}
 
 
@@ -363,6 +367,20 @@ def walk_forward_backtest(days=60,retrain_every=10):
     BACKTEST_CACHE["data"]=payload; BACKTEST_CACHE["created_at"]=time.time()
     return payload
 
+
+def refresh_backtest():
+    global BACKTEST_RUNNING
+    with BACKTEST_LOCK:
+        if BACKTEST_RUNNING: return
+        BACKTEST_RUNNING=True
+    try:
+        data=walk_forward_backtest()
+        print("BACKTEST_READY",{"days":data.get("days"),"vast":data.get("vast_total_return"),"bist":data.get("bist100_total_return"),"excess":data.get("excess_total_return")},flush=True)
+    except Exception as e:
+        print("BACKTEST_ERROR",type(e).__name__,str(e),flush=True)
+    finally:
+        BACKTEST_RUNNING=False
+
 def stock_detail_payload(symbol):
     symbol=symbol.upper()
     if symbol not in UNIVERSE:
@@ -418,6 +436,7 @@ def stock_detail_payload(symbol):
 @app.on_event("startup")
 def startup():
     threading.Thread(target=run_scan,daemon=True).start()
+    threading.Thread(target=refresh_backtest,daemon=True).start()
     threading.Thread(target=scheduler_loop,daemon=True).start()
 
 @app.get("/")
