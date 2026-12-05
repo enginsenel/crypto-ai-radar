@@ -1,13 +1,15 @@
 <!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BIST VaST RADAR</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js"></script>
 <style>
 :root{--bg:#071019;--panel:#0d1723;--panel2:#101e2d;--line:#203044;--text:#eef6ff;--muted:#8192a8;--cyan:#22d3ee;--green:#32e6a1;--amber:#ffc857;--red:#ff637d}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 20% -10%,#132438 0,#071019 36%);color:var(--text);font:14px/1.45 Inter,system-ui,sans-serif}
 .app{max-width:1540px;margin:auto;padding:24px}.top{display:flex;align-items:center;padding-bottom:18px;border-bottom:1px solid var(--line)}.brand{font-weight:950;font-size:23px;letter-spacing:.2px}.brand span{color:var(--cyan)}.date{margin-left:auto;color:var(--muted)}.hero{display:grid;grid-template-columns:1.6fr .65fr;gap:16px;margin-top:18px}.panel{background:linear-gradient(180deg,rgba(16,30,45,.96),rgba(10,19,30,.96));border:1px solid var(--line);border-radius:18px;box-shadow:0 18px 45px #0004}.pad{padding:18px}
 .kicker{font-size:11px;text-transform:uppercase;letter-spacing:1.4px;color:var(--cyan)}h1,h2,h3{margin:4px 0 12px}.headline{font-size:34px}.sub{color:var(--muted)}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:16px}.stat{background:#09131e;border:1px solid var(--line);border-radius:13px;padding:12px}.stat label{display:block;color:var(--muted);font-size:10px;text-transform:uppercase}.stat strong{font-size:20px}
 .top12{margin-top:16px}.heroPicks{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:18px 0}.heroPick{position:relative;overflow:hidden;background:linear-gradient(145deg,#102438,#0a1623);border:1px solid #28506a;border-radius:16px;padding:16px;box-shadow:0 12px 30px #0005}.heroPick:after{content:"";position:absolute;width:130px;height:130px;border-radius:50%;right:-45px;top:-55px;background:radial-gradient(circle,#22d3ee35,transparent 68%)}.heroRank{font-size:11px;color:var(--cyan);letter-spacing:1.2px}.heroTicker{font-size:25px;font-weight:950;margin:4px 0}.heroPrice{font-size:16px;color:#fff}.heroMeta{display:flex;justify-content:space-between;gap:10px;margin-top:12px;color:var(--muted);font-size:12px}.heroProb{color:var(--green);font-weight:900}.tableWrapScroll{overflow:auto;border:1px solid #17283a;border-radius:14px}.table{width:100%;border-collapse:collapse;min-width:950px}.table th,.table td{padding:12px 11px;border-bottom:1px solid #1a293b;text-align:left}.table th{position:sticky;top:0;z-index:2;background:#0c1825;font-size:10px;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}.table tbody tr{transition:.18s ease}.table tbody tr:hover{background:#112235}.rank{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:9px;background:#0d2939;border:1px solid #25536a;font-weight:950;color:var(--cyan)}.ticker{font-weight:950;font-size:15px;letter-spacing:.3px}.priceCell{font-weight:850;color:#dcecff}.momentumCell{min-width:120px}.momentumTrack{height:6px;background:#172536;border-radius:99px;overflow:hidden}.momentumFill{height:100%;border-radius:99px;background:linear-gradient(90deg,var(--cyan),var(--green))}.score{font-weight:900}.prob{color:var(--green);font-weight:800}.pill{padding:5px 9px;border-radius:999px;background:#10283a;border:1px solid #1c4054}.pos{color:var(--green)}.neg{color:var(--red)}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}.chartbox{height:310px}.asideCard{padding:18px}.regime{font-size:31px;font-weight:950;color:var(--green)}.meter{height:10px;background:#172536;border-radius:99px;overflow:hidden;margin:9px 0 18px}.meter>i{display:block;height:100%;background:linear-gradient(90deg,var(--cyan),var(--green));border-radius:99px}.mini{display:grid;grid-template-columns:1fr 1fr;gap:9px}.mini>div{background:#09131e;border:1px solid var(--line);padding:11px;border-radius:12px}.mini b{font-size:18px}.archive{margin-top:16px}.loading{padding:60px;text-align:center;color:var(--muted)}.bar{width:100%;height:5px;border-radius:99px;background:#132436;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--cyan),var(--green))}
-@media(max-width:950px){.hero,.grid2{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.heroPicks{grid-template-columns:1fr}.app{padding:12px}.table{font-size:12px}.headline{font-size:27px}}
+.drawerBackdrop{position:fixed;inset:0;background:#0008;opacity:0;pointer-events:none;transition:.25s;z-index:20}.drawerBackdrop.open{opacity:1;pointer-events:auto}.drawer{position:fixed;top:0;right:0;width:min(720px,96vw);height:100vh;background:#08131f;border-left:1px solid #29415a;box-shadow:-28px 0 70px #0008;transform:translateX(102%);transition:.3s ease;z-index:21;overflow:auto}.drawer.open{transform:translateX(0)}.drawerHead{position:sticky;top:0;z-index:5;background:#08131fee;backdrop-filter:blur(10px);display:flex;align-items:center;gap:12px;padding:18px;border-bottom:1px solid var(--line)}.drawerTitle{font-size:25px;font-weight:950}.closeBtn{margin-left:auto;background:#102133;color:#dcecff;border:1px solid #29415a;border-radius:10px;padding:8px 12px;cursor:pointer}.drawerBody{padding:18px}.detailStats{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin-bottom:14px}.detailStat{background:#0d1b29;border:1px solid #20364d;border-radius:12px;padding:11px}.detailStat span{display:block;color:var(--muted);font-size:10px;text-transform:uppercase}.detailStat b{font-size:18px}.detailChart{height:320px;border:1px solid #1c3044;border-radius:14px;overflow:hidden;background:#07111b}.rsiBox{height:160px;margin-top:12px;border:1px solid #1c3044;border-radius:14px;padding:8px;background:#07111b}.why{margin-top:16px}.reason{display:flex;gap:9px;padding:10px 0;border-bottom:1px solid #17283a}.reason:before{content:"◆";color:var(--cyan)}.components{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:14px}.component{background:#0d1b29;border:1px solid #20364d;border-radius:12px;padding:11px}.component span{display:block;color:var(--muted);font-size:11px}.clickable{cursor:pointer}
+@media(max-width:950px){.hero,.grid2{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.heroPicks{grid-template-columns:1fr}.detailStats{grid-template-columns:1fr 1fr}.components{grid-template-columns:1fr}.app{padding:12px}.table{font-size:12px}.headline{font-size:27px}}
 </style></head><body><main class="app">
 <header class="top"><div class="brand">BIST <span>VaST RADAR</span></div><div class="date" id="date">Model hazırlanıyor...</div></header>
 <section class="hero"><div class="panel pad"><div class="kicker">AI DAILY RANKING</div><h1 class="headline">Yarının TOP 12 hissesi</h1><div class="sub">Likidite filtresi uygulanmış BIST evreni · kapanış sonrası güncellenir · ertesi gün performansı otomatik ölçülür.</div>
@@ -19,7 +21,19 @@
 <section class="grid2"><div class="panel pad"><div class="kicker">TOP12 NEXT-DAY PERFORMANCE</div><h2>Ertesi gün ortalama performans</h2><div class="chartbox"><canvas id="dailyChart"></canvas></div></div>
 <div class="panel pad"><div class="kicker">VaST PORTFOLIO</div><h2>Kümülatif TOP12 eğrisi</h2><div class="chartbox"><canvas id="equityChart"></canvas></div></div></section>
 <section class="panel pad archive"><div class="kicker">ARCHIVE</div><h2>Geçmiş TOP12 taramaları</h2><div id="archive"></div></section>
-</main><script>
+</main>
+<div id="drawerBackdrop" class="drawerBackdrop" onclick="closeDrawer()"></div>
+<aside id="drawer" class="drawer">
+ <div class="drawerHead"><div><div class="kicker">VaST STOCK DETAIL</div><div id="drawerTitle" class="drawerTitle">-</div></div><button class="closeBtn" onclick="closeDrawer()">Kapat ✕</button></div>
+ <div class="drawerBody">
+  <div id="detailStats" class="detailStats"></div>
+  <div id="candleChart" class="detailChart"></div>
+  <div class="rsiBox"><canvas id="rsiChart"></canvas></div>
+  <div class="why"><div class="kicker">NEDEN SEÇİLDİ?</div><div id="reasons"></div></div>
+  <div class="why"><div class="kicker">VaST SCORE BİLEŞENLERİ</div><div id="components" class="components"></div></div>
+ </div>
+</aside>
+<script>
 let dailyChart,equityChart;const pct=x=>x==null?'-':(x*100).toFixed(2)+'%';
 function cls(x){return x==null?'':x>=0?'pos':'neg'}
 function makeCharts(x){
@@ -38,11 +52,54 @@ function render(x){
  xuProb.textContent=pct(s.xu100_up_probability);xuProb.className=s.xu100_up_probability>=0.5?'pos':'neg';
  xu20.textContent=pct(s.xu100_return20);scanDate.textContent=s.scan_date;regimeBar.style.width=Math.max(8,Math.min(92,50+s.xu100_return20*400))+'%';
  const settled=h.find(v=>v.count>0);hit.textContent=settled?pct(settled.hit_rate):'Bekleniyor';
- heroPicks.innerHTML=p.slice(0,3).map((r,i)=>'<div class="heroPick"><div class="heroRank">#'+(i+1)+' TOP PICK</div><div class="heroTicker">'+r.symbol+'</div><div class="heroPrice">₺'+Number(r.close).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})+'</div><div class="heroMeta"><span>VaST <b>'+r.score.toFixed(1)+'</b></span><span class="heroProb">'+pct(r.probability)+'</span></div></div>').join('');
+ heroPicks.innerHTML=p.slice(0,3).map((r,i)=>'<div class="heroPick clickable" onclick="openStock(\''+r.symbol+'\')"><div class="heroRank">#'+(i+1)+' TOP PICK</div><div class="heroTicker">'+r.symbol+'</div><div class="heroPrice">₺'+Number(r.close).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})+'</div><div class="heroMeta"><span>VaST <b>'+r.score.toFixed(1)+'</b></span><span class="heroProb">'+pct(r.probability)+'</span></div></div>').join('');
  tableWrap.innerHTML='<div class="tableWrapScroll"><table class="table"><thead><tr><th>#</th><th>Hisse</th><th>Son kapanış</th><th>VaST Score</th><th>Yükseliş olasılığı</th><th>RSI</th><th>20G relatif güç</th><th>Momentum</th><th>Ertesi gün</th></tr></thead><tbody>'+
- p.map(r=>'<tr><td><span class="rank">'+r.rank+'</span></td><td class="ticker">'+r.symbol+'</td><td class="priceCell">₺'+Number(r.close).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})+'</td><td><span class="score">'+r.score.toFixed(1)+'</span><div class="bar"><i style="width:'+Math.min(100,r.score)+'%"></i></div></td><td class="prob">'+pct(r.probability)+'</td><td>'+r.rsi.toFixed(1)+'</td><td class="'+cls(r.rel20)+'">'+pct(r.rel20)+'</td><td class="momentumCell"><div class="momentumTrack"><div class="momentumFill" style="width:'+Math.max(4,Math.min(100,50+r.rel20*180))+'%"></div></div></td><td class="'+cls(r.next_return)+'">'+(r.settled?pct(r.next_return):'Bekliyor')+'</td></tr>').join('')+'</tbody></table></div>';
+ p.map(r=>'<tr class="clickable" onclick="openStock(\''+r.symbol+'\')"><td><span class="rank">'+r.rank+'</span></td><td class="ticker">'+r.symbol+'</td><td class="priceCell">₺'+Number(r.close).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})+'</td><td><span class="score">'+r.score.toFixed(1)+'</span><div class="bar"><i style="width:'+Math.min(100,r.score)+'%"></i></div></td><td class="prob">'+pct(r.probability)+'</td><td>'+r.rsi.toFixed(1)+'</td><td class="'+cls(r.rel20)+'">'+pct(r.rel20)+'</td><td class="momentumCell"><div class="momentumTrack"><div class="momentumFill" style="width:'+Math.max(4,Math.min(100,50+r.rel20*180))+'%"></div></div></td><td class="'+cls(r.next_return)+'">'+(r.settled?pct(r.next_return):'Bekliyor')+'</td></tr>').join('')+'</tbody></table></div>';
  archive.innerHTML=h.map(v=>'<div style="display:grid;grid-template-columns:130px 1fr 120px 120px;gap:12px;padding:10px 0;border-bottom:1px solid #1a293b"><b>'+v.date+'</b><span class="sub">TOP12 kapanış sonrası seçim</span><span class="'+cls(v.avg_return)+'">'+(v.avg_return==null?'Bekliyor':pct(v.avg_return))+'</span><span>'+(v.hit_rate==null?'-':pct(v.hit_rate))+' hit</span></div>').join('');
  makeCharts(x)
 }
+
+let candleInstance=null,rsiInstance=null;
+function closeDrawer(){drawer.classList.remove('open');drawerBackdrop.classList.remove('open')}
+async function openStock(symbol){
+ drawer.classList.add('open');drawerBackdrop.classList.add('open');drawerTitle.textContent=symbol+' yükleniyor…';
+ try{
+   const r=await fetch('/api/stock/'+symbol),x=await r.json();
+   if(!x.ok) throw new Error(x.error||'Detay alınamadı');
+   drawerTitle.textContent=symbol+' · ₺'+Number(x.last_close).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2});
+   detailStats.innerHTML=
+    '<div class="detailStat"><span>Son kapanış</span><b>₺'+Number(x.last_close).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})+'</b></div>'+
+    '<div class="detailStat"><span>Günlük değişim</span><b class="'+cls(x.day_return)+'">'+pct(x.day_return)+'</b></div>'+
+    '<div class="detailStat"><span>VaST Score</span><b>'+((x.vast_score??0).toFixed(1))+'</b></div>'+
+    '<div class="detailStat"><span>Yükseliş olasılığı</span><b class="pos">'+pct(x.probability)+'</b></div>';
+   renderCandles(x.candles);
+   renderRsi(x.candles);
+   reasons.innerHTML=(x.reasons||[]).map(v=>'<div class="reason">'+v+'</div>').join('');
+   const k=x.components||{};
+   components.innerHTML=[
+    ['Model probability',pct(k.model_probability)],
+    ['20G relatif güç',pct(k.relative_strength_20d)],
+    ['Hacim z-skoru',k.volume_z==null?'-':k.volume_z.toFixed(2)],
+    ['EMA20 trend',pct(k.trend_ema20)],
+    ['MA20/50 trend',pct(k.trend_ma20_50)],
+    ['20G volatilite',pct(k.volatility_20d)],
+    ['RSI(14)',k.rsi14==null?'-':k.rsi14.toFixed(1)]
+   ].map(v=>'<div class="component"><span>'+v[0]+'</span><b>'+v[1]+'</b></div>').join('');
+ }catch(e){drawerTitle.textContent=symbol;reasons.innerHTML='<div class="reason">Detay yüklenemedi: '+e.message+'</div>'}
+}
+function renderCandles(rows){
+ const el=document.getElementById('candleChart');el.innerHTML='';
+ candleInstance=LightweightCharts.createChart(el,{width:el.clientWidth,height:320,layout:{background:{color:'#07111b'},textColor:'#8fa2b8'},grid:{vertLines:{color:'#132334'},horzLines:{color:'#132334'}},rightPriceScale:{borderColor:'#29415a'},timeScale:{borderColor:'#29415a'}});
+ const cs=candleInstance.addCandlestickSeries({upColor:'#32e6a1',downColor:'#ff637d',borderVisible:false,wickUpColor:'#32e6a1',wickDownColor:'#ff637d'});
+ const vs=candleInstance.addHistogramSeries({priceFormat:{type:'volume'},priceScaleId:'',scaleMargins:{top:.78,bottom:0}});
+ cs.setData(rows.map(r=>({time:r.date,open:r.open,high:r.high,low:r.low,close:r.close})));
+ vs.setData(rows.map(r=>({time:r.date,value:r.volume,color:r.close>=r.open?'rgba(50,230,161,.35)':'rgba(255,99,125,.35)'})));
+ candleInstance.timeScale().fitContent();
+}
+function renderRsi(rows){
+ if(rsiInstance)rsiInstance.destroy();
+ rsiInstance=new Chart(document.getElementById('rsiChart'),{type:'line',data:{labels:rows.map(r=>r.date.slice(5)),datasets:[{label:'RSI(14)',data:rows.map(r=>r.rsi14),pointRadius:0,tension:.2}]},options:{maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{display:false},y:{min:0,max:100,ticks:{color:'#8192a8'},grid:{color:'#172536'}}}}});
+}
+
 async function load(){try{const r=await fetch('/api/dashboard');const x=await r.json();render(x)}catch(e){date.textContent='Bağlantı hatası';setTimeout(load,5000)}}load();setInterval(load,60000);
 </script></body></html>
