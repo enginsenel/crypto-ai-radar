@@ -287,5 +287,10 @@ def rescan():
     if not SCAN_RUNNING: threading.Thread(target=run_scan,args=(True,),daemon=True).start()
     return {"ok":True,"status":"started"}
 
+@app.get("/api/stock/{symbol}")
+def stock_detail(symbol:str):
+    try: return stock_detail_payload(symbol)
+    except Exception as e: return {"ok":False,"error":f"{type(e).__name__}: {e}"}
+
 @app.get("/api/health")
 def health(): return {"ok":True,"service":"BIST VaST RADAR","scan_running":SCAN_RUNNING,"last_scan":LAST_SCAN,"universe_size":len(UNIVERSE)}
