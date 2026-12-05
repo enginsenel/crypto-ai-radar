@@ -21,6 +21,7 @@
 <section class="panel pad" style="margin-top:16px"><div class="kicker">DAILY SCORECARD</div><h2>Son TOP12 performansı</h2><div id="scorecard" class="scorecardGrid"></div></section>
 <section class="grid2"><div class="panel pad"><div class="kicker">TOP12 NEXT-DAY PERFORMANCE</div><h2>Ertesi gün ortalama performans</h2><div class="chartbox"><canvas id="dailyChart"></canvas></div></div>
 <div class="panel pad"><div class="kicker">VaST PORTFOLIO</div><h2>Kümülatif TOP12 eğrisi</h2><div class="chartbox"><canvas id="equityChart"></canvas></div></div></section>
+<section class="panel pad archive"><div class="kicker">VaST vs BIST100 WALK-FORWARD</div><h2>Gerçek geçmiş simülasyonu</h2><div id="btStats" class="scorecardGrid"></div><div class="chartbox" style="margin-top:14px"><canvas id="backtestChart"></canvas></div><div id="btNote" class="sub" style="margin-top:10px"></div></section>
 <section class="panel pad archive"><div class="kicker">BIST100 AI HEATMAP</div><h2>100 hissenin VaST görünümü</h2><div class="sub">Yeşil tonlar daha yüksek, kırmızı tonlar daha düşük VaST skorunu gösterir.</div><div id="heatmap" class="heatmapGrid"></div></section>
 <section class="panel pad archive"><div class="kicker">FOREIGN FLOW</div><h2>Yabancı yatırımcı takibi</h2><div class="foreignNote"><b>MKK/VAP kaynağı doğrulandı.</b><br><span class="sub">Hisse bazlı yabancı saklama verisi 10 iş günü gecikmeli yayımlanıyor. Bir sonraki adımda bu bölüme “yabancı payı en çok artan / azalan hisseler” sıralamasını bağlayacağız.</span></div></section>
 <section class="panel pad archive"><div class="kicker">ARCHIVE</div><h2>Geçmiş TOP12 taramaları</h2><div id="archive"></div></section>
@@ -37,9 +38,33 @@
  </div>
 </aside>
 <script>
-let dailyChart,equityChart;const pct=x=>x==null?'-':(x*100).toFixed(2)+'%';
+let dailyChart,equityChart,backtestChart;const pct=x=>x==null?'-':(x*100).toFixed(2)+'%';
 function cls(x){return x==null?'':x>=0?'pos':'neg'}
-function makeCharts(x){
+
+function renderBacktest(bt){
+ if(!bt||bt.error||!(bt.points||[]).length){btStats.innerHTML='<div class="scoreCard"><span>Backtest</span><b>Hazırlanıyor</b></div>';btNote.textContent=bt&&bt.error?bt.error:'';return}
+ btStats.innerHTML=[
+  ['VaST toplam',pct(bt.vast_total_return)],
+  ['BIST100 toplam',pct(bt.bist100_total_return)],
+  ['Excess return',pct(bt.excess_total_return)],
+  ['Hit rate',pct(bt.hit_rate)],
+  ['Max drawdown',pct(bt.max_drawdown)],
+  ['Test günü',bt.days]
+ ].map(v=>'<div class="scoreCard"><span>'+v[0]+'</span><b>'+v[1]+'</b></div>').join('');
+ btNote.textContent=bt.note||'';
+ if(backtestChart)backtestChart.destroy();
+ backtestChart=new Chart(document.getElementById('backtestChart'),{
+  type:'line',
+  data:{labels:bt.points.map(v=>v.date.slice(5)),datasets:[
+   {label:'VaST TOP12',data:bt.points.map(v=>v.vast_cumulative*100),pointRadius:0,tension:.2},
+   {label:'BIST100',data:bt.points.map(v=>v.bist100_cumulative*100),pointRadius:0,tension:.2}
+  ]},
+  options:{maintainAspectRatio:false,plugins:{legend:{labels:{color:'#b7c7da'}}},
+   scales:{x:{ticks:{color:'#8192a8'},grid:{display:false}},y:{ticks:{color:'#8192a8',callback:v=>v+'%'},grid:{color:'#172536'}}}}
+ });
+}
+
+function makeCharts(x); renderBacktest(x.backtest){
  const h=(x.history||[]).filter(v=>v.avg_return!=null).slice().reverse(), eq=x.equity_curve||[];
  const labels=h.map(v=>v.date.slice(5)), vals=h.map(v=>v.avg_return*100);
  if(dailyChart)dailyChart.destroy();dailyChart=new Chart(document.getElementById('dailyChart'),{type:'bar',data:{labels,datasets:[{label:'TOP12 %',data:vals}]},options:{maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{color:'#8192a8'},grid:{display:false}},y:{ticks:{color:'#8192a8',callback:v=>v+'%'},grid:{color:'#172536'}}}}});
