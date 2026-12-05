@@ -19,6 +19,10 @@ SUPPORTED={"BTCUSDT","ETHUSDT","SUIUSDT","TAOUSDT","FETUSDT"}
 HORIZONS={"15m":1,"1h":4,"4h":16}
 MODEL_CACHE:dict[tuple[str,str],dict[str,Any]]={}
 MODEL_TTL=6*60*60
+KLINE_CACHE:dict[str,dict[str,Any]]={}
+KLINE_TTL=60
+RESPONSE_CACHE:dict[tuple[str,str],dict[str,Any]]={}
+RESPONSE_TTL=30
 app=FastAPI(title="Crypto AI Radar",version="0.3.0")
 
 def db():
@@ -71,6 +75,29 @@ def fetch_klines(symbol,limit=30000):
     except Exception as e:
         errors.append(f"Binance: {type(e).__name__}: {e}")
     raise RuntimeError(" | ".join(errors))
+
+
+def cached_klines(symbol,limit):
+    now=time.time()
+    cached=KLINE_CACHE.get(symbol)
+    if cached and now-cached["fetched_at"]<KLINE_TTL and len(cached["df"])>=limit:
+        df=cached["df"].tail(limit).copy()
+        df.attrs["source"]=cached["source"]+" (cache)"
+        return df
+    df=fetch_klines(symbol,limit)
+    source=df.attrs.get("source","Market REST")
+    existing=KLINE_CACHE.get(symbol)
+    if existing and len(existing["df"])>len(df):
+        merged=pd.concat([existing["df"],df],ignore_index=True).drop_duplicates("time").sort_values("time").reset_index(drop=True)
+        merged.attrs["source"]=source
+        KLINE_CACHE[symbol]={"df":merged,"fetched_at":now,"source":source}
+        return merged.tail(limit).copy()
+    KLINE_CACHE[symbol]={"df":df.copy(),"fetched_at":now,"source":source}
+    return df
+
+def model_is_fresh(symbol,horizon):
+    cached=MODEL_CACHE.get((symbol,horizon))
+    return bool(cached and time.time()-cached["trained_at"]<MODEL_TTL)
 
 def rsi(s,n=14):
     d=s.diff(); up=d.clip(lower=0).rolling(n).mean(); down=(-d.clip(upper=0)).rolling(n).mean()
@@ -254,34 +281,23 @@ def performance(symbol,horizon):
     con=db(); rows=con.execute("SELECT correct FROM predictions WHERE symbol=? AND horizon=? AND correct IS NOT NULL",(symbol,horizon)).fetchall(); con.close()
     vals=[int(r["correct"]) for r in rows]; return {"evaluated":len(vals),"accuracy":sum(vals)/len(vals) if vals else None}
 
-def warm_btc_4h():
+def warm_btc_models():
     try:
-        df=fetch_klines("BTCUSDT",30000)
-        model=train_model("BTCUSDT","4h",df)
-        print("MODEL_WARMUP BTCUSDT 4h", {
-            "samples":model["samples"],
-            "raw_candles":model["raw_candles"],
-            "features":model["feature_count"],
-            "accuracy":round(model["accuracy"],4),
-            "balanced_accuracy":round(model["balanced_accuracy"],4),
-            "selected_mode":model["selected_mode"],
-            "directional_accuracy":None if model["directional_accuracy"] is None else round(model["directional_accuracy"],4),
-            "directional_count":model["directional_count"],
-            "high_directional_accuracy":None if model["high_directional_accuracy"] is None else round(model["high_directional_accuracy"],4),
-            "high_directional_count":model["high_directional_count"],
-            "high_conf_accuracy":None if model["high_conf_accuracy"] is None else round(model["high_conf_accuracy"],4),
-            "high_conf_count":model["high_conf_count"],
-            "precision":{k:round(v,4) for k,v in model["precision"].items()},
-            "recall":{k:round(v,4) for k,v in model["recall"].items()},
-            "class_distribution":{k:round(v,4) for k,v in model["class_distribution"].items()},
-            "candidate_scores":model["candidate_scores"],
-        }, flush=True)
+        df=cached_klines("BTCUSDT",30000)
+        for horizon in ("1h","4h","15m"):
+            model=train_model("BTCUSDT",horizon,df)
+            print("MODEL_WARMUP BTCUSDT", horizon, {
+                "samples":model["samples"],
+                "features":model["feature_count"],
+                "balanced_accuracy":round(model["balanced_accuracy"],4),
+                "selected_mode":model["selected_mode"],
+            }, flush=True)
     except Exception as e:
         print(f"MODEL_WARMUP_ERROR {type(e).__name__}: {e}", flush=True)
 
 @app.on_event("startup")
 def startup_warmup():
-    threading.Thread(target=warm_btc_4h,daemon=True).start()
+    threading.Thread(target=warm_btc_models,daemon=True).start()
 
 @app.get("/")
 def home(): return FileResponse(ROOT/"index.html")
@@ -291,12 +307,31 @@ def market(symbol:str="BTCUSDT",horizon:str="1h"):
     symbol=symbol.upper()
     if symbol not in SUPPORTED: raise HTTPException(400,f"Desteklenmeyen sembol: {symbol}")
     if horizon not in HORIZONS: raise HTTPException(400,"horizon: 15m, 1h veya 4h olmali")
+    cache_key=(symbol,horizon)
+    now=time.time()
+    cached=RESPONSE_CACHE.get(cache_key)
+    if cached and now-cached["created_at"]<RESPONSE_TTL:
+        out=dict(cached["payload"])
+        out["cached"]=True
+        out["server_time"]=int(now)
+        return out
+    started=time.time()
     try:
-        df=fetch_klines(symbol,30000); pred=infer(symbol,horizon,df); candle_time=int(df["time"].iloc[-1])
-        save_prediction(symbol,horizon,candle_time,pred); evaluate_due(symbol,horizon,df)
-        return {"ok":True,"source":df.attrs.get("source","Market REST"),"symbol":symbol,"horizon":horizon,"candles":df.tail(240).to_dict("records"),
-          "prediction":pred,"history":history(symbol,horizon),"performance":performance(symbol,horizon),"server_time":int(time.time())}
-    except Exception as e: raise HTTPException(502,f"Piyasa verisi/model hatasi: {type(e).__name__}: {e}")
+        # Train/retrain with deep history only when needed. Normal inference uses 1000 recent candles.
+        need_train=not model_is_fresh(symbol,horizon)
+        df=cached_klines(symbol,30000 if need_train else 1000)
+        pred=infer(symbol,horizon,df)
+        candle_time=int(df["time"].iloc[-1])
+        save_prediction(symbol,horizon,candle_time,pred)
+        evaluate_due(symbol,horizon,df)
+        payload={"ok":True,"source":df.attrs.get("source","Market REST"),"symbol":symbol,"horizon":horizon,
+          "candles":df.tail(240).to_dict("records"),"prediction":pred,"history":history(symbol,horizon),
+          "performance":performance(symbol,horizon),"server_time":int(time.time()),
+          "latency_ms":int((time.time()-started)*1000),"cached":False}
+        RESPONSE_CACHE[cache_key]={"created_at":time.time(),"payload":payload}
+        return payload
+    except Exception as e:
+        raise HTTPException(502,f"Piyasa verisi/model hatasi: {type(e).__name__}: {e}")
 
 @app.get("/api/health")
 def health(): return {"ok":True,"version":"0.3.0","time":int(time.time())}
