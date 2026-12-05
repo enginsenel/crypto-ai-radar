@@ -271,6 +271,57 @@ def dashboard_payload():
         cum*=1+h["avg_return"]; h["cumulative_return"]=cum-1
     return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf}
 
+
+def stock_detail_payload(symbol):
+    symbol=symbol.upper()
+    if symbol not in UNIVERSE:
+        raise ValueError("Desteklenmeyen hisse")
+    df=fetch_daily(symbol,"1y")
+    bench=fetch_daily("XU100.IS","1y")
+    X=features(df,bench)
+    rr=rsi(df.close,14)
+    con=db()
+    pick=con.execute("SELECT * FROM picks WHERE symbol=? ORDER BY scan_date DESC LIMIT 1",(symbol,)).fetchone()
+    con.close()
+    latest=X.iloc[-1]
+    reasons=[]
+    if float(latest.get("rel20",0))>0.03:
+        reasons.append("BIST100'e göre güçlü 20 günlük relatif performans")
+    elif float(latest.get("rel20",0))<0:
+        reasons.append("Relatif güç zayıf; model diğer faktörlerle destek buluyor")
+    if float(latest.get("volume_z",0))>1:
+        reasons.append("Hacim son 20 güne göre belirgin şekilde yüksek")
+    if float(latest.get("ema20",0))>0 and float(latest.get("ma20_50",0))>0:
+        reasons.append("Fiyat kısa ve orta vadeli trendin üzerinde")
+    if 50 <= float(rr.iloc[-1]) <= 70:
+        reasons.append("RSI pozitif bölgede ancak aşırı alımda değil")
+    if float(latest.get("breakout20",0))>-0.03:
+        reasons.append("20 günlük zirve bölgesine yakın işlem görüyor")
+    if not reasons:
+        reasons.append("VaST skoru çoklu teknik ve relatif güç faktörlerinin birleşiminden geliyor")
+    candles=df.tail(90).copy()
+    candles["rsi14"]=rr.tail(90).values
+    rows=[]
+    for r in candles.itertuples():
+        rows.append({"time":int(r.time),"date":r.date,"open":float(r.open),"high":float(r.high),"low":float(r.low),
+                     "close":float(r.close),"volume":float(r.volume),"rsi14":float(r.rsi14)})
+    components={
+        "model_probability": float(pick["probability"]) if pick else None,
+        "relative_strength_20d": float(latest.get("rel20",0)),
+        "volume_z": float(latest.get("volume_z",0)),
+        "trend_ema20": float(latest.get("ema20",0)),
+        "trend_ma20_50": float(latest.get("ma20_50",0)),
+        "volatility_20d": float(latest.get("vol20",0)),
+        "rsi14": float(rr.iloc[-1])
+    }
+    return {
+        "ok":True,"symbol":symbol,"last_close":float(df.close.iloc[-1]),
+        "day_return":float(df.close.pct_change().iloc[-1]),
+        "vast_score":float(pick["score"]) if pick else None,
+        "probability":float(pick["probability"]) if pick else None,
+        "reasons":reasons,"components":components,"candles":rows
+    }
+
 @app.on_event("startup")
 def startup():
     threading.Thread(target=run_scan,daemon=True).start()
