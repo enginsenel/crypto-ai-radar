@@ -130,46 +130,77 @@ def make_model():
         n_jobs=2, verbosity=-1
     )
 
+def sqrt_class_weights(y):
+    counts=y.value_counts()
+    n=len(y); k=max(1,len(counts))
+    mapping={cls:float(np.sqrt(n/(k*cnt))) for cls,cnt in counts.items()}
+    return y.map(mapping).astype(float).values
+
 def train_model(symbol,horizon,df):
     steps=HORIZONS[horizon]; X=feature_frame(df); y,future,threshold=class_labels(df,steps)
     data=X.copy(); data["y"]=y; data["future_ret"]=future; data["threshold"]=threshold; data=data.dropna()
     if len(data)<3000 or data["y"].nunique()<3: raise RuntimeError(f"Model egitimi icin yeterli veri yok: {len(data)}")
     cols=list(X.columns)
-    n=len(data)
-    # Expanding-window walk-forward: 3 chronological validation blocks in the final 30%.
-    start=int(n*0.70); block=max(300,(n-start)//3)
-    all_true=[]; all_pred=[]; all_conf=[]; all_proba=[]
-    for i in range(3):
-        v0=start+i*block; v1=n if i==2 else min(n,v0+block)
-        if v0<2000 or v1<=v0: continue
-        train=data.iloc[:v0]; valid=data.iloc[v0:v1]
-        m=make_model(); m.fit(train[cols],train["y"])
-        proba=m.predict_proba(valid[cols]); pred=m.classes_[np.argmax(proba,axis=1)]
-        conf=np.max(proba,axis=1)
-        all_true.extend(valid["y"].tolist()); all_pred.extend(pred.tolist()); all_conf.extend(conf.tolist()); all_proba.extend(proba.tolist())
-    if not all_true: raise RuntimeError("Walk-forward validation olusturulamadi")
-    all_true=np.array(all_true); all_pred=np.array(all_pred); all_conf=np.array(all_conf); all_proba=np.array(all_proba)
-    accuracy=float(accuracy_score(all_true,all_pred))
-    bal_acc=float(balanced_accuracy_score(all_true,all_pred))
-    hi=all_conf>=0.60
-    hi_acc=float(accuracy_score(all_true[hi],all_pred[hi])) if hi.sum()>=20 else None
-    hi_count=int(hi.sum())
-    labels=["bear","bull","neutral"]
-    # fit final model on all historical labeled rows
-    model=make_model(); model.fit(data[cols],data["y"])
-    # probabilities are judged on the walk-forward predictions, not in-sample.
-    class_order=list(model.classes_)
-    wf_order=list(make_model().fit(data.iloc[:max(2000,start)][cols],data.iloc[:max(2000,start)]["y"]).classes_)
-    try:
-        ll=float(log_loss(all_true,all_proba,labels=wf_order))
-    except Exception:
-        ll=None
-    precision={}
-    for cls in ("bull","bear","neutral"):
-        precision[cls]=float(precision_score(all_true,all_pred,labels=[cls],average="macro",zero_division=0))
-    result={"pipe":model,"features":cols,"trained_at":time.time(),"accuracy":accuracy,
-      "balanced_accuracy":bal_acc,"high_conf_accuracy":hi_acc,"high_conf_count":hi_count,
-      "log_loss":ll,"precision":precision,
+    n=len(data); start=int(n*0.70); block=max(300,(n-start)//3)
+
+    # Compare an unweighted baseline with moderate sqrt-inverse-frequency weighting.
+    candidates={}
+    for mode in ("plain","sqrt_balanced"):
+        all_true=[]; all_pred=[]; all_conf=[]; all_proba=[]; wf_classes=None
+        for i in range(3):
+            v0=start+i*block; v1=n if i==2 else min(n,v0+block)
+            if v0<2000 or v1<=v0: continue
+            train=data.iloc[:v0]; valid=data.iloc[v0:v1]
+            m=make_model()
+            if mode=="sqrt_balanced":
+                m.fit(train[cols],train["y"],sample_weight=sqrt_class_weights(train["y"]))
+            else:
+                m.fit(train[cols],train["y"])
+            proba=m.predict_proba(valid[cols]); pred=m.classes_[np.argmax(proba,axis=1)]
+            conf=np.max(proba,axis=1); wf_classes=list(m.classes_)
+            all_true.extend(valid["y"].tolist()); all_pred.extend(pred.tolist())
+            all_conf.extend(conf.tolist()); all_proba.extend(proba.tolist())
+        if not all_true: continue
+        yt=np.array(all_true); yp=np.array(all_pred); cf=np.array(all_conf); pp=np.array(all_proba)
+        acc=float(accuracy_score(yt,yp))
+        bal=float(balanced_accuracy_score(yt,yp))
+        high=cf>=0.60
+        high_acc=float(accuracy_score(yt[high],yp[high])) if high.sum()>=20 else None
+        directional=yp!="neutral"
+        dir_acc=float(accuracy_score(yt[directional],yp[directional])) if directional.sum()>=20 else None
+        high_dir=directional & high
+        high_dir_acc=float(accuracy_score(yt[high_dir],yp[high_dir])) if high_dir.sum()>=20 else None
+        precision={cls:float(precision_score(yt,yp,labels=[cls],average="macro",zero_division=0)) for cls in ("bull","bear","neutral")}
+        recall={}
+        for cls in ("bull","bear","neutral"):
+            mask=yt==cls
+            recall[cls]=float((yp[mask]==cls).mean()) if mask.any() else 0.0
+        try: ll=float(log_loss(yt,pp,labels=wf_classes))
+        except Exception: ll=None
+        class_dist={cls:float((yt==cls).mean()) for cls in ("bull","bear","neutral")}
+        candidates[mode]={
+            "accuracy":acc,"balanced_accuracy":bal,"high_conf_accuracy":high_acc,
+            "high_conf_count":int(high.sum()),"directional_accuracy":dir_acc,
+            "directional_count":int(directional.sum()),"high_directional_accuracy":high_dir_acc,
+            "high_directional_count":int(high_dir.sum()),"log_loss":ll,
+            "precision":precision,"recall":recall,"class_distribution":class_dist
+        }
+
+    if not candidates: raise RuntimeError("Walk-forward validation olusturulamadi")
+    # Select by balanced accuracy so a dominant Neutral class cannot win by itself.
+    selected=max(candidates,key=lambda k:candidates[k]["balanced_accuracy"])
+    metrics=candidates[selected]
+
+    model=make_model()
+    if selected=="sqrt_balanced":
+        model.fit(data[cols],data["y"],sample_weight=sqrt_class_weights(data["y"]))
+    else:
+        model.fit(data[cols],data["y"])
+
+    result={"pipe":model,"features":cols,"trained_at":time.time(),"selected_mode":selected,
+      **metrics,"candidate_scores":{k:{"accuracy":v["accuracy"],"balanced_accuracy":v["balanced_accuracy"],
+      "directional_accuracy":v["directional_accuracy"],"high_directional_accuracy":v["high_directional_accuracy"]}
+      for k,v in candidates.items()},
       "class_returns":data.groupby("y")["future_ret"].median().to_dict(),
       "samples":int(len(data)),"raw_candles":int(len(df)),"feature_count":len(cols)}
     MODEL_CACHE[(symbol,horizon)]=result; return result
@@ -188,7 +219,11 @@ def infer(symbol,horizon,df):
     return {"probabilities":p,"direction":direction,"confidence":p[direction],"target":price*(1+expected),"price":price,
       "model":{"type":"LightGBM walk-forward v0.3","accuracy":model["accuracy"],
       "balanced_accuracy":model["balanced_accuracy"],"high_conf_accuracy":model["high_conf_accuracy"],
-      "high_conf_count":model["high_conf_count"],"log_loss":model["log_loss"],"precision":model["precision"],
+      "high_conf_count":model["high_conf_count"],"directional_accuracy":model["directional_accuracy"],
+      "directional_count":model["directional_count"],"high_directional_accuracy":model["high_directional_accuracy"],
+      "high_directional_count":model["high_directional_count"],"log_loss":model["log_loss"],
+      "precision":model["precision"],"recall":model["recall"],"class_distribution":model["class_distribution"],
+      "selected_mode":model["selected_mode"],"candidate_scores":model["candidate_scores"],
       "samples":model["samples"],"raw_candles":model["raw_candles"],"feature_count":model["feature_count"],
       "trained_at":int(model["trained_at"])}}
 
@@ -229,9 +264,17 @@ def warm_btc_4h():
             "features":model["feature_count"],
             "accuracy":round(model["accuracy"],4),
             "balanced_accuracy":round(model["balanced_accuracy"],4),
+            "selected_mode":model["selected_mode"],
+            "directional_accuracy":None if model["directional_accuracy"] is None else round(model["directional_accuracy"],4),
+            "directional_count":model["directional_count"],
+            "high_directional_accuracy":None if model["high_directional_accuracy"] is None else round(model["high_directional_accuracy"],4),
+            "high_directional_count":model["high_directional_count"],
             "high_conf_accuracy":None if model["high_conf_accuracy"] is None else round(model["high_conf_accuracy"],4),
             "high_conf_count":model["high_conf_count"],
             "precision":{k:round(v,4) for k,v in model["precision"].items()},
+            "recall":{k:round(v,4) for k,v in model["recall"].items()},
+            "class_distribution":{k:round(v,4) for k,v in model["class_distribution"].items()},
+            "candidate_scores":model["candidate_scores"],
         }, flush=True)
     except Exception as e:
         print(f"MODEL_WARMUP_ERROR {type(e).__name__}: {e}", flush=True)
