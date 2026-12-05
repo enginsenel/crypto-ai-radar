@@ -8,10 +8,8 @@ import pandas as pd
 import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, log_loss
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from lightgbm import LGBMClassifier
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss, precision_score
 
 ROOT=Path(__file__).resolve().parent
 DB_PATH=ROOT/"radar.db"
@@ -21,7 +19,7 @@ SUPPORTED={"BTCUSDT","ETHUSDT","SUIUSDT","TAOUSDT","FETUSDT"}
 HORIZONS={"15m":1,"1h":4,"4h":16}
 MODEL_CACHE:dict[tuple[str,str],dict[str,Any]]={}
 MODEL_TTL=6*60*60
-app=FastAPI(title="Crypto AI Radar",version="0.2.1")
+app=FastAPI(title="Crypto AI Radar",version="0.3.0")
 
 def db():
     con=sqlite3.connect(DB_PATH); con.row_factory=sqlite3.Row
@@ -33,29 +31,38 @@ def db():
       UNIQUE(symbol,horizon,candle_time))""")
     con.commit(); return con
 
-def fetch_klines(symbol,limit=1000):
+def fetch_klines(symbol,limit=30000):
     errors=[]
-    # Primary provider: Bybit public V5. Railway regions can receive HTTP 451 from Binance.
+    # Primary provider: Bybit public V5. Paginates backwards in batches of 1000.
     for category in ("linear","spot"):
         try:
-            r=requests.get(f"{BYBIT_BASE}/v5/market/kline",
-                params={"category":category,"symbol":symbol,"interval":"15","limit":min(limit,1000)},timeout=12)
-            r.raise_for_status(); payload=r.json()
-            if payload.get("retCode")!=0:
-                raise RuntimeError(payload.get("retMsg") or "Bybit API error")
-            raw=payload.get("result",{}).get("list",[])
-            if not raw:
-                raise RuntimeError("bos veri")
-            raw=list(reversed(raw))
-            df=pd.DataFrame([{"time":int(int(x[0])//1000),"open":float(x[1]),"high":float(x[2]),"low":float(x[3]),"close":float(x[4]),"volume":float(x[5])} for x in raw])
+            frames=[]; end_ms=None; remaining=max(1000,int(limit))
+            while remaining>0:
+                batch=min(1000,remaining)
+                params={"category":category,"symbol":symbol,"interval":"15","limit":batch}
+                if end_ms is not None: params["end"]=end_ms
+                r=requests.get(f"{BYBIT_BASE}/v5/market/kline",params=params,timeout=15)
+                r.raise_for_status(); payload=r.json()
+                if payload.get("retCode")!=0:
+                    raise RuntimeError(payload.get("retMsg") or "Bybit API error")
+                raw=payload.get("result",{}).get("list",[])
+                if not raw: break
+                page=pd.DataFrame([{"time":int(int(x[0])//1000),"open":float(x[1]),"high":float(x[2]),"low":float(x[3]),"close":float(x[4]),"volume":float(x[5])} for x in raw])
+                frames.append(page)
+                oldest_ms=min(int(x[0]) for x in raw)
+                end_ms=oldest_ms-1
+                remaining-=len(raw)
+                if len(raw)<batch: break
+            if not frames: raise RuntimeError("bos veri")
+            df=pd.concat(frames,ignore_index=True).drop_duplicates("time").sort_values("time").reset_index(drop=True)
             df.attrs["source"]=f"Bybit {category.title()} REST"
-            return df
+            return df.tail(limit)
         except Exception as e:
             errors.append(f"Bybit {category}: {type(e).__name__}: {e}")
 
-    # Fallback for environments where Binance is available.
+    # Binance fallback (single page, mostly for local environments).
     try:
-        r=requests.get(f"{BINANCE_BASE}/api/v3/klines",params={"symbol":symbol,"interval":"15m","limit":min(limit,1000)},timeout=12)
+        r=requests.get(f"{BINANCE_BASE}/api/v3/klines",params={"symbol":symbol,"interval":"15m","limit":1000},timeout=12)
         r.raise_for_status(); raw=r.json()
         if not isinstance(raw,list) or not raw: raise RuntimeError("bos veri")
         df=pd.DataFrame([{"time":int(x[0]//1000),"open":float(x[1]),"high":float(x[2]),"low":float(x[3]),"close":float(x[4]),"volume":float(x[5])} for x in raw])
@@ -71,27 +78,100 @@ def rsi(s,n=14):
 
 def feature_frame(df):
     x=pd.DataFrame(index=df.index); c=df["close"]; v=df["volume"]
-    x["ret1"]=c.pct_change(1); x["ret4"]=c.pct_change(4); x["ret12"]=c.pct_change(12)
-    x["sma10"]=c/c.rolling(10).mean()-1; x["sma20"]=c/c.rolling(20).mean()-1; x["sma50"]=c/c.rolling(50).mean()-1
-    x["rsi14"]=(rsi(c)-50)/50; x["vol20"]=c.pct_change().rolling(20).std()
-    x["range"]=(df["high"]-df["low"])/c; x["vol_z"]=(v-v.rolling(20).mean())/v.rolling(20).std()
+    ret=c.pct_change()
+    for n in (1,2,4,8,16,32):
+        x[f"ret{n}"]=c.pct_change(n)
+    for n in (5,9,21,50,100,200):
+        ema=c.ewm(span=n,adjust=False).mean()
+        x[f"ema{n}_dist"]=c/ema-1
+    for n in (7,14,28):
+        x[f"rsi{n}"]=(rsi(c,n)-50)/50
+    prev=c.shift(1)
+    tr=pd.concat([(df["high"]-df["low"]).abs(),(df["high"]-prev).abs(),(df["low"]-prev).abs()],axis=1).max(axis=1)
+    atr14=tr.rolling(14).mean()
+    x["atr14_pct"]=atr14/c
+    mid=c.rolling(20).mean(); sd=c.rolling(20).std()
+    x["bb_z"]=(c-mid)/sd
+    x["bb_width"]=(4*sd)/mid
+    for n in (10,20,50):
+        x[f"vol{n}"]=ret.rolling(n).std()
+    x["range_pct"]=(df["high"]-df["low"])/c
+    x["body_pct"]=(df["close"]-df["open"])/df["open"]
+    hi_body=pd.concat([df["open"],df["close"]],axis=1).max(axis=1)
+    lo_body=pd.concat([df["open"],df["close"]],axis=1).min(axis=1)
+    x["upper_wick"]=(df["high"]-hi_body)/c
+    x["lower_wick"]=(lo_body-df["low"])/c
+    for n in (20,50):
+        x[f"vol_z{n}"]=(v-v.rolling(n).mean())/v.rolling(n).std()
+    x["volume_chg1"]=v.pct_change().clip(-5,5)
+    x["volume_chg4"]=v.pct_change(4).clip(-5,5)
+    x["close_pos"]=(c-df["low"])/(df["high"]-df["low"]).replace(0,np.nan)
+    x["trend_21_50"]=c.ewm(span=21,adjust=False).mean()/c.ewm(span=50,adjust=False).mean()-1
+    x["trend_50_200"]=c.ewm(span=50,adjust=False).mean()/c.ewm(span=200,adjust=False).mean()-1
+    hour=pd.to_datetime(df["time"],unit="s",utc=True).dt.hour
+    x["hour_sin"]=np.sin(2*np.pi*hour/24); x["hour_cos"]=np.cos(2*np.pi*hour/24)
     return x.replace([np.inf,-np.inf],np.nan)
 
 def class_labels(df,steps):
-    future=df["close"].shift(-steps)/df["close"]-1; threshold={1:.0015,4:.003,16:.006}[steps]
-    y=pd.Series("neutral",index=df.index,dtype="object"); y[future>threshold]="bull"; y[future<-threshold]="bear"
-    return y,future
+    future=df["close"].shift(-steps)/df["close"]-1
+    realized=df["close"].pct_change().rolling(96,min_periods=32).std()
+    floor={1:.0010,4:.0020,16:.0040}[steps]
+    threshold=np.maximum(floor, realized*np.sqrt(steps)*0.70)
+    y=pd.Series("neutral",index=df.index,dtype="object")
+    y[future>threshold]="bull"; y[future<-threshold]="bear"
+    return y,future,threshold
+
+def make_model():
+    return LGBMClassifier(
+        objective="multiclass", n_estimators=260, learning_rate=0.035,
+        num_leaves=31, max_depth=-1, min_child_samples=80,
+        subsample=0.85, subsample_freq=1, colsample_bytree=0.82,
+        reg_alpha=0.15, reg_lambda=0.60, random_state=42,
+        n_jobs=2, verbosity=-1
+    )
 
 def train_model(symbol,horizon,df):
-    steps=HORIZONS[horizon]; X=feature_frame(df); y,future=class_labels(df,steps)
-    data=X.copy(); data["y"]=y; data["future_ret"]=future; data=data.dropna()
-    if len(data)<250 or data["y"].nunique()<3: raise RuntimeError("Model egitimi icin yeterli veri yok")
-    cols=list(X.columns); cut=max(200,int(len(data)*.8)); train=data.iloc[:cut]; test=data.iloc[cut:]
-    pipe=Pipeline([("scale",StandardScaler()),("clf",LogisticRegression(max_iter=800,class_weight="balanced",random_state=42))])
-    pipe.fit(train[cols],train["y"]); pred=pipe.predict(test[cols]); proba=pipe.predict_proba(test[cols])
-    result={"pipe":pipe,"features":cols,"trained_at":time.time(),"accuracy":float(accuracy_score(test["y"],pred)) if len(test) else None,
-      "log_loss":float(log_loss(test["y"],proba,labels=pipe.named_steps["clf"].classes_)) if len(test) else None,
-      "class_returns":train.groupby("y")["future_ret"].median().to_dict(),"samples":int(len(data))}
+    steps=HORIZONS[horizon]; X=feature_frame(df); y,future,threshold=class_labels(df,steps)
+    data=X.copy(); data["y"]=y; data["future_ret"]=future; data["threshold"]=threshold; data=data.dropna()
+    if len(data)<3000 or data["y"].nunique()<3: raise RuntimeError(f"Model egitimi icin yeterli veri yok: {len(data)}")
+    cols=list(X.columns)
+    n=len(data)
+    # Expanding-window walk-forward: 3 chronological validation blocks in the final 30%.
+    start=int(n*0.70); block=max(300,(n-start)//3)
+    all_true=[]; all_pred=[]; all_conf=[]; all_proba=[]
+    for i in range(3):
+        v0=start+i*block; v1=n if i==2 else min(n,v0+block)
+        if v0<2000 or v1<=v0: continue
+        train=data.iloc[:v0]; valid=data.iloc[v0:v1]
+        m=make_model(); m.fit(train[cols],train["y"])
+        proba=m.predict_proba(valid[cols]); pred=m.classes_[np.argmax(proba,axis=1)]
+        conf=np.max(proba,axis=1)
+        all_true.extend(valid["y"].tolist()); all_pred.extend(pred.tolist()); all_conf.extend(conf.tolist()); all_proba.extend(proba.tolist())
+    if not all_true: raise RuntimeError("Walk-forward validation olusturulamadi")
+    all_true=np.array(all_true); all_pred=np.array(all_pred); all_conf=np.array(all_conf); all_proba=np.array(all_proba)
+    accuracy=float(accuracy_score(all_true,all_pred))
+    bal_acc=float(balanced_accuracy_score(all_true,all_pred))
+    hi=all_conf>=0.60
+    hi_acc=float(accuracy_score(all_true[hi],all_pred[hi])) if hi.sum()>=20 else None
+    hi_count=int(hi.sum())
+    labels=["bear","bull","neutral"]
+    # fit final model on all historical labeled rows
+    model=make_model(); model.fit(data[cols],data["y"])
+    # probabilities are judged on the walk-forward predictions, not in-sample.
+    class_order=list(model.classes_)
+    wf_order=list(make_model().fit(data.iloc[:max(2000,start)][cols],data.iloc[:max(2000,start)]["y"]).classes_)
+    try:
+        ll=float(log_loss(all_true,all_proba,labels=wf_order))
+    except Exception:
+        ll=None
+    precision={}
+    for cls in ("bull","bear","neutral"):
+        precision[cls]=float(precision_score(all_true,all_pred,labels=[cls],average="macro",zero_division=0))
+    result={"pipe":model,"features":cols,"trained_at":time.time(),"accuracy":accuracy,
+      "balanced_accuracy":bal_acc,"high_conf_accuracy":hi_acc,"high_conf_count":hi_count,
+      "log_loss":ll,"precision":precision,
+      "class_returns":data.groupby("y")["future_ret"].median().to_dict(),
+      "samples":int(len(data)),"raw_candles":int(len(df)),"feature_count":len(cols)}
     MODEL_CACHE[(symbol,horizon)]=result; return result
 
 def get_model(symbol,horizon,df):
@@ -99,15 +179,18 @@ def get_model(symbol,horizon,df):
     return cached if cached and time.time()-cached["trained_at"]<MODEL_TTL else train_model(symbol,horizon,df)
 
 def infer(symbol,horizon,df):
-    model=get_model(symbol,horizon,df); X=feature_frame(df); row=X.iloc[[-1]][model["features"]]
-    if row.isna().any(axis=None): row=X.dropna().iloc[[-1]][model["features"]]
-    probs=model["pipe"].predict_proba(row)[0]; classes=list(model["pipe"].named_steps["clf"].classes_)
+    model=get_model(symbol,horizon,df); X=feature_frame(df); row=X.dropna().iloc[[-1]][model["features"]]
+    probs=model["pipe"].predict_proba(row)[0]; classes=list(model["pipe"].classes_)
     p={k:float(v) for k,v in zip(classes,probs)}
     for k in ("bull","neutral","bear"): p.setdefault(k,0.0)
     price=float(df["close"].iloc[-1]); expected=sum(p[k]*float(model["class_returns"].get(k,0)) for k in p)
     direction=max(("bull","neutral","bear"),key=lambda k:p[k])
     return {"probabilities":p,"direction":direction,"confidence":p[direction],"target":price*(1+expected),"price":price,
-      "model":{"type":"multinomial_logistic_regression","accuracy":model["accuracy"],"log_loss":model["log_loss"],"samples":model["samples"],"trained_at":int(model["trained_at"])}}
+      "model":{"type":"LightGBM walk-forward v0.3","accuracy":model["accuracy"],
+      "balanced_accuracy":model["balanced_accuracy"],"high_conf_accuracy":model["high_conf_accuracy"],
+      "high_conf_count":model["high_conf_count"],"log_loss":model["log_loss"],"precision":model["precision"],
+      "samples":model["samples"],"raw_candles":model["raw_candles"],"feature_count":model["feature_count"],
+      "trained_at":int(model["trained_at"])}}
 
 def save_prediction(symbol,horizon,candle_time,pred):
     con=db(); p=pred["probabilities"]
@@ -145,14 +228,14 @@ def market(symbol:str="BTCUSDT",horizon:str="1h"):
     if symbol not in SUPPORTED: raise HTTPException(400,f"Desteklenmeyen sembol: {symbol}")
     if horizon not in HORIZONS: raise HTTPException(400,"horizon: 15m, 1h veya 4h olmali")
     try:
-        df=fetch_klines(symbol); pred=infer(symbol,horizon,df); candle_time=int(df["time"].iloc[-1])
+        df=fetch_klines(symbol,30000); pred=infer(symbol,horizon,df); candle_time=int(df["time"].iloc[-1])
         save_prediction(symbol,horizon,candle_time,pred); evaluate_due(symbol,horizon,df)
         return {"ok":True,"source":df.attrs.get("source","Market REST"),"symbol":symbol,"horizon":horizon,"candles":df.tail(240).to_dict("records"),
           "prediction":pred,"history":history(symbol,horizon),"performance":performance(symbol,horizon),"server_time":int(time.time())}
     except Exception as e: raise HTTPException(502,f"Piyasa verisi/model hatasi: {type(e).__name__}: {e}")
 
 @app.get("/api/health")
-def health(): return {"ok":True,"version":"0.2.1","time":int(time.time())}
+def health(): return {"ok":True,"version":"0.3.0","time":int(time.time())}
 
 if __name__=="__main__":
     import uvicorn
