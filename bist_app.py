@@ -18,18 +18,20 @@ ROOT=Path(__file__).resolve().parent
 DB_PATH=ROOT/"bist_vast.db"
 IST=ZoneInfo("Europe/Istanbul")
 YAHOO="https://query1.finance.yahoo.com/v8/finance/chart"
-app=FastAPI(title="BIST VAST RADAR",version="0.1.0")
+app=FastAPI(title="BIST VaST RADAR",version="0.2.0")
 
 # Liquid BIST universe for the MVP. We will sync exact quarterly BIST100 membership later.
 UNIVERSE=[
-"AEFES","AGHOL","AHGAZ","AKBNK","AKCNS","AKFYE","ALARK","ALBRK","ARCLK","ASELS",
-"ASTOR","BIMAS","BRSAN","BRYAT","CCOLA","CIMSA","CWENE","DOAS","ECILC","EGEEN",
-"EKGYO","ENJSA","ENKAI","ENERY","EREGL","FROTO","GARAN","GENIL","GESAN","GLRMK",
-"GUBRF","HALKB","ISCTR","ISMEN","KARSN","KCHOL","KONTR","KOZAA","KOZAL","KRDMD",
-"MAVI","MGROS","MIATK","MPARK","ODAS","ODINE","OTKAR","OYAKC","PETKM","PGSUS",
-"SAHOL","SASA","SISE","SKBNK","SOKM","TABGD","TAVHL","TCELL","THYAO","TKFEN",
-"TOASO","TRMET","TSKB","TTKOM","TTRAK","TUPRS","TURSG","ULKER","VAKBN","VESBE",
-"YEOTK","YKBNK","AKSA","ANHYT","BTCIM","CVKMD","ENJSA","KCAER","LOGO","QUAGR"
+"AEFES","AGHOL","AHGAZ","AKBNK","AKCNS","AKFYE","AKSA","AKSEN","ALARK","ALBRK",
+"ALTNY","ANHYT","ANSGR","ARCLK","ASELS","ASTOR","AYGAZ","BERA","BIMAS","BINHO",
+"BRSAN","BRYAT","BTCIM","CANTE","CCOLA","CIMSA","CVKMD","CWENE","DOAS","DOHOL",
+"ECILC","ECZYT","EGEEN","EGGUB","EKGYO","ENERY","ENJSA","ENKAI","ENTRA","EREGL",
+"EUREN","FENER","FROTO","GARAN","GLRMK","GLYHO","GRSEL","GUBRF","GWIND","HALKB",
+"HEKTS","ISCTR","ISDMR","ISMEN","KARSN","KATMR","KCAER","KCHOL","KORDS","KRDMD",
+"LMKDC","MAVI","MGROS","MPARK","OBAMS","ODAS","OTKAR","OYAKC","PAHOL","PETKM",
+"PGSUS","RGYAS","RYSAS","SAHOL","SASA","SISE","SNGYO","SOKM","TABGD","TAVHL",
+"TCELL","TCKRC","THYAO","TKFEN","TOASO","TRALT","TRENJ","TRGYO","TRMET","TSKB",
+"TTKOM","TTRAK","TUKAS","TUPRS","TURSG","ULKER","VAKBN","VESTL","YKBNK","ZOREN"
 ]
 UNIVERSE=list(dict.fromkeys(UNIVERSE))
 
@@ -257,4 +259,4 @@ def rescan():
     return {"ok":True,"status":"started"}
 
 @app.get("/api/health")
-def health(): return {"ok":True,"service":"BIST VAST RADAR","scan_running":SCAN_RUNNING,"last_scan":LAST_SCAN}
+def health(): return {"ok":True,"service":"BIST VaST RADAR","scan_running":SCAN_RUNNING,"last_scan":LAST_SCAN,"universe_size":len(UNIVERSE)}
