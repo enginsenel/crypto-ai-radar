@@ -14,7 +14,7 @@
 <div class="stats"><div class="stat"><label>Tarama evreni</label><strong id="universe">-</strong></div><div class="stat"><label>Model AUC</label><strong id="auc">-</strong></div><div class="stat"><label>Balanced accuracy</label><strong id="bal">-</strong></div><div class="stat"><label>Son TOP12 hit rate</label><strong id="hit">-</strong></div></div>
 <div id="heroPicks" class="heroPicks"></div><div class="top12" id="tableWrap"><div class="loading">Veri ve model hazırlanıyor…</div></div></div>
 <aside class="panel asideCard"><div class="kicker">MARKET REGIME</div><div class="regime" id="regime">-</div><div class="sub">XU100 20 günlük momentum</div><div class="meter"><i id="regimeBar" style="width:50%"></i></div>
-<div class="mini"><div><span class="sub">XU100 20G</span><br><b id="xu20">-</b></div><div><span class="sub">Tarama tarihi</span><br><b id="scanDate">-</b></div></div>
+<div class="mini"><div><span class="sub">BIST100 son</span><br><b id="xuLast">-</b></div><div><span class="sub">Günlük değişim</span><br><b id="xu1">-</b></div><div><span class="sub">Yarın yükseliş olasılığı</span><br><b id="xuProb">-</b></div><div><span class="sub">XU100 20G</span><br><b id="xu20">-</b></div><div><span class="sub">Tarama tarihi</span><br><b id="scanDate">-</b></div></div>
 <h3 style="margin-top:22px">VaST mantığı</h3><p class="sub">Model olasılığı; relatif güç, hacim sürprizi, trend ve volatilite disipliniyle birleştirilerek nihai sıralama skoru üretilir.</p></aside></section>
 <section class="grid2"><div class="panel pad"><div class="kicker">TOP12 NEXT-DAY PERFORMANCE</div><h2>Ertesi gün ortalama performans</h2><div class="chartbox"><canvas id="dailyChart"></canvas></div></div>
 <div class="panel pad"><div class="kicker">VaST PORTFOLIO</div><h2>Kümülatif TOP12 eğrisi</h2><div class="chartbox"><canvas id="equityChart"></canvas></div></div></section>
@@ -32,7 +32,11 @@ function render(x){
  if(x.status!=='ready'){date.textContent='Model hazırlanıyor…';setTimeout(load,5000);return}
  const s=x.scan,p=x.picks||[],h=x.history||[];
  date.textContent='Son tarama: '+s.scan_date;universe.textContent=s.universe_count;auc.textContent=s.model_auc==null?'-':s.model_auc.toFixed(3);bal.textContent=pct(s.balanced_accuracy);
- regime.textContent=s.market_regime;xu20.textContent=pct(s.xu100_return20);scanDate.textContent=s.scan_date;regimeBar.style.width=Math.max(8,Math.min(92,50+s.xu100_return20*400))+'%';
+ regime.textContent=s.market_regime;
+ xuLast.textContent=s.xu100_last==null?'-':Number(s.xu100_last).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2});
+ xu1.textContent=pct(s.xu100_return1);xu1.className=cls(s.xu100_return1);
+ xuProb.textContent=pct(s.xu100_up_probability);xuProb.className=s.xu100_up_probability>=0.5?'pos':'neg';
+ xu20.textContent=pct(s.xu100_return20);scanDate.textContent=s.scan_date;regimeBar.style.width=Math.max(8,Math.min(92,50+s.xu100_return20*400))+'%';
  const settled=h.find(v=>v.count>0);hit.textContent=settled?pct(settled.hit_rate):'Bekleniyor';
  heroPicks.innerHTML=p.slice(0,3).map((r,i)=>'<div class="heroPick"><div class="heroRank">#'+(i+1)+' TOP PICK</div><div class="heroTicker">'+r.symbol+'</div><div class="heroPrice">₺'+Number(r.close).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})+'</div><div class="heroMeta"><span>VaST <b>'+r.score.toFixed(1)+'</b></span><span class="heroProb">'+pct(r.probability)+'</span></div></div>').join('');
  tableWrap.innerHTML='<div class="tableWrapScroll"><table class="table"><thead><tr><th>#</th><th>Hisse</th><th>Son kapanış</th><th>VaST Score</th><th>Yükseliş olasılığı</th><th>RSI</th><th>20G relatif güç</th><th>Momentum</th><th>Ertesi gün</th></tr></thead><tbody>'+
