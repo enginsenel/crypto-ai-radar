@@ -16,11 +16,12 @@ from sklearn.preprocessing import StandardScaler
 ROOT=Path(__file__).resolve().parent
 DB_PATH=ROOT/"radar.db"
 BINANCE_BASE=os.getenv("BINANCE_BASE","https://api.binance.com")
+BYBIT_BASE=os.getenv("BYBIT_BASE","https://api.bybit.com")
 SUPPORTED={"BTCUSDT","ETHUSDT","SUIUSDT","TAOUSDT","FETUSDT"}
 HORIZONS={"15m":1,"1h":4,"4h":16}
 MODEL_CACHE:dict[tuple[str,str],dict[str,Any]]={}
 MODEL_TTL=6*60*60
-app=FastAPI(title="Crypto AI Radar",version="0.2.0")
+app=FastAPI(title="Crypto AI Radar",version="0.2.1")
 
 def db():
     con=sqlite3.connect(DB_PATH); con.row_factory=sqlite3.Row
@@ -33,10 +34,36 @@ def db():
     con.commit(); return con
 
 def fetch_klines(symbol,limit=1000):
-    r=requests.get(f"{BINANCE_BASE}/api/v3/klines",params={"symbol":symbol,"interval":"15m","limit":min(limit,1000)},timeout=12)
-    r.raise_for_status(); raw=r.json()
-    if not isinstance(raw,list) or not raw: raise RuntimeError("Binance bos veri dondurdu")
-    return pd.DataFrame([{"time":int(x[0]//1000),"open":float(x[1]),"high":float(x[2]),"low":float(x[3]),"close":float(x[4]),"volume":float(x[5])} for x in raw])
+    errors=[]
+    # Primary provider: Bybit public V5. Railway regions can receive HTTP 451 from Binance.
+    for category in ("linear","spot"):
+        try:
+            r=requests.get(f"{BYBIT_BASE}/v5/market/kline",
+                params={"category":category,"symbol":symbol,"interval":"15","limit":min(limit,1000)},timeout=12)
+            r.raise_for_status(); payload=r.json()
+            if payload.get("retCode")!=0:
+                raise RuntimeError(payload.get("retMsg") or "Bybit API error")
+            raw=payload.get("result",{}).get("list",[])
+            if not raw:
+                raise RuntimeError("bos veri")
+            raw=list(reversed(raw))
+            df=pd.DataFrame([{"time":int(int(x[0])//1000),"open":float(x[1]),"high":float(x[2]),"low":float(x[3]),"close":float(x[4]),"volume":float(x[5])} for x in raw])
+            df.attrs["source"]=f"Bybit {category.title()} REST"
+            return df
+        except Exception as e:
+            errors.append(f"Bybit {category}: {type(e).__name__}: {e}")
+
+    # Fallback for environments where Binance is available.
+    try:
+        r=requests.get(f"{BINANCE_BASE}/api/v3/klines",params={"symbol":symbol,"interval":"15m","limit":min(limit,1000)},timeout=12)
+        r.raise_for_status(); raw=r.json()
+        if not isinstance(raw,list) or not raw: raise RuntimeError("bos veri")
+        df=pd.DataFrame([{"time":int(x[0]//1000),"open":float(x[1]),"high":float(x[2]),"low":float(x[3]),"close":float(x[4]),"volume":float(x[5])} for x in raw])
+        df.attrs["source"]="Binance Spot REST"
+        return df
+    except Exception as e:
+        errors.append(f"Binance: {type(e).__name__}: {e}")
+    raise RuntimeError(" | ".join(errors))
 
 def rsi(s,n=14):
     d=s.diff(); up=d.clip(lower=0).rolling(n).mean(); down=(-d.clip(upper=0)).rolling(n).mean()
@@ -120,12 +147,12 @@ def market(symbol:str="BTCUSDT",horizon:str="1h"):
     try:
         df=fetch_klines(symbol); pred=infer(symbol,horizon,df); candle_time=int(df["time"].iloc[-1])
         save_prediction(symbol,horizon,candle_time,pred); evaluate_due(symbol,horizon,df)
-        return {"ok":True,"source":"Binance Spot REST","symbol":symbol,"horizon":horizon,"candles":df.tail(240).to_dict("records"),
+        return {"ok":True,"source":df.attrs.get("source","Market REST"),"symbol":symbol,"horizon":horizon,"candles":df.tail(240).to_dict("records"),
           "prediction":pred,"history":history(symbol,horizon),"performance":performance(symbol,horizon),"server_time":int(time.time())}
     except Exception as e: raise HTTPException(502,f"Piyasa verisi/model hatasi: {type(e).__name__}: {e}")
 
 @app.get("/api/health")
-def health(): return {"ok":True,"version":"0.2.0","time":int(time.time())}
+def health(): return {"ok":True,"version":"0.2.1","time":int(time.time())}
 
 if __name__=="__main__":
     import uvicorn
