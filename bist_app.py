@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import math, sqlite3, threading, time
+import math, sqlite3, threading, time, re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,10 +40,8 @@ CACHE_TTL=60*30
 SCAN_LOCK=threading.Lock()
 SCAN_RUNNING=False
 LAST_SCAN=None
-BACKTEST_CACHE={"data":None,"created_at":0}
-BACKTEST_TTL=6*60*60
-BACKTEST_RUNNING=False
-BACKTEST_LOCK=threading.Lock()
+FOREIGN_CACHE={"data":None,"created_at":0}
+FOREIGN_TTL=6*60*60
 
 def db():
     con=sqlite3.connect(DB_PATH,check_same_thread=False)
@@ -295,91 +293,33 @@ def dashboard_payload():
     cum=1.0
     for h in perf:
         cum*=1+h["avg_return"]; h["cumulative_return"]=cum-1
-    bt=BACKTEST_CACHE["data"]
-    if bt is None and not BACKTEST_RUNNING:
-        threading.Thread(target=refresh_backtest,daemon=True).start()
-    if bt is None:
-        bt={"status":"warming","points":[]}
-    return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf,"heatmap":heatmap,"backtest":bt}
+    return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf,"heatmap":heatmap}
 
 
 
-def walk_forward_backtest(days=60,retrain_every=10):
+def foreign_flow_payload():
     now=time.time()
-    if BACKTEST_CACHE["data"] is not None and now-BACKTEST_CACHE["created_at"]<BACKTEST_TTL:
-        return BACKTEST_CACHE["data"]
-    bench=fetch_daily("XU100.IS","2y")
-    data=load_universe()
-    common_dates=sorted(set(bench.date))
-    common_dates=common_dates[-(days+260):]
-    results=[]
-    model=None; fcols=None
-    for step,test_date in enumerate(common_dates[-days:]):
-        if model is None or step%retrain_every==0:
-            frames=[]
-            for sym,df in data.items():
-                hist=df[df.date<test_date].copy()
-                if len(hist)<240: continue
-                X=features(hist,bench[bench.date<test_date])
-                y=hist.close.shift(-1)/hist.close-1
-                z=X.copy(); z["target"]=(y>0).astype(int); z["date"]=hist.date
-                z=z.iloc[:-1].dropna()
-                if len(z)>120:
-                    fcols=list(X.columns); frames.append(z.tail(320))
-            if not frames: continue
-            train=pd.concat(frames,ignore_index=True).dropna()
-            model=LGBMClassifier(n_estimators=240,learning_rate=.035,num_leaves=27,min_child_samples=60,
-                subsample=.85,subsample_freq=1,colsample_bytree=.82,reg_alpha=.15,reg_lambda=.5,
-                class_weight="balanced",random_state=77,n_jobs=2,verbosity=-1)
-            model.fit(train[fcols],train.target)
-
-        day_rows=[]
-        for sym,df in data.items():
-            hist=df[df.date<=test_date].copy()
-            nxt=df[df.date>test_date].head(1)
-            if len(hist)<240 or nxt.empty: continue
-            X=features(hist,bench[bench.date<=test_date])
-            last=X.iloc[[-1]]
-            if last.isna().any(axis=None): continue
-            prob=float(model.predict_proba(last[fcols])[:,1][0])
-            rel=float(last["rel20"].iloc[0]); vz=float(last["volume_z"].iloc[0]); vol=float(last["vol20"].iloc[0]); trend=float(last["ema20"].iloc[0])
-            score=100*(0.68*prob+0.12*((max(-.25,min(.25,rel))+.25)/.5)+0.08*((max(-3,min(3,vz))+3)/6)+0.08*((max(-.20,min(.20,trend))+.20)/.4)+0.04*(1-(max(0,min(.12,vol))/.12)))
-            ret=float(nxt.close.iloc[0]/hist.close.iloc[-1]-1)
-            day_rows.append((score,ret))
-        if len(day_rows)<20: continue
-        day_rows.sort(reverse=True,key=lambda x:x[0])
-        vast=float(np.mean([r[1] for r in day_rows[:12]]))
-        bcur=bench[bench.date<=test_date]
-        bnxt=bench[bench.date>test_date].head(1)
-        if bcur.empty or bnxt.empty: continue
-        bret=float(bnxt.close.iloc[0]/bcur.close.iloc[-1]-1)
-        results.append({"date":test_date,"vast_return":vast,"bist100_return":bret,"excess_return":vast-bret})
-    cv=1.0; cb=1.0; peak=1.0; maxdd=0.0
-    hit=[]
-    for r in results:
-        cv*=1+r["vast_return"]; cb*=1+r["bist100_return"]; peak=max(peak,cv); maxdd=min(maxdd,cv/peak-1)
-        r["vast_cumulative"]=cv-1; r["bist100_cumulative"]=cb-1
-        hit.append(r["vast_return"]>0)
-    payload={"points":results,"days":len(results),
-             "vast_total_return":cv-1,"bist100_total_return":cb-1,"excess_total_return":(cv-1)-(cb-1),
-             "hit_rate":float(np.mean(hit)) if hit else None,"max_drawdown":maxdd,
-             "note":"Mevcut BIST100 evreniyle walk-forward simülasyon; tarihsel endeks üyeliği henüz uygulanmadığı için survivorship bias içerebilir."}
-    BACKTEST_CACHE["data"]=payload; BACKTEST_CACHE["created_at"]=time.time()
-    return payload
-
-
-def refresh_backtest():
-    global BACKTEST_RUNNING
-    with BACKTEST_LOCK:
-        if BACKTEST_RUNNING: return
-        BACKTEST_RUNNING=True
+    if FOREIGN_CACHE["data"] is not None and now-FOREIGN_CACHE["created_at"]<FOREIGN_TTL:
+        return FOREIGN_CACHE["data"]
+    payload={"ok":False,"source":"MKK/VAP","foreign_ratio":None,"domestic_ratio":None,"data_date":None,
+             "stock_level_status":"restricted","note":"Hisse bazlı saklama analizi MKK/VAP üzerinde iframe/CAPTCHA katmanında ve 10 iş günü gecikmeli yayımlanıyor."}
     try:
-        data=walk_forward_backtest()
-        print("BACKTEST_READY",{"days":data.get("days"),"vast":data.get("vast_total_return"),"bist":data.get("bist100_total_return"),"excess":data.get("excess_total_return")},flush=True)
+        r=requests.get("https://www.vap.org.tr/",timeout=12,headers={"User-Agent":"Mozilla/5.0"})
+        r.raise_for_status()
+        text=re.sub(r"\s+"," ",re.sub(r"<[^>]+>"," ",r.text))
+        date_match=re.search(r"(\d{2}\.\d{2}\.\d{4})",text)
+        own=re.search(r"PAY SENED[İI] SAH[İI]PL[İI]K ORANI.*?YERL[İI]\s*%?\s*([0-9]+[\.,][0-9]+).*?YABANCI\s*%?\s*([0-9]+[\.,][0-9]+)",text,re.I)
+        if not own:
+            own=re.search(r"YERL[İI]\s*%?\s*([0-9]+[\.,][0-9]+).*?YABANCI\s*%?\s*([0-9]+[\.,][0-9]+)",text,re.I)
+        if own:
+            domestic=float(own.group(1).replace(",","."))
+            foreign=float(own.group(2).replace(",","."))
+            payload.update({"ok":True,"foreign_ratio":foreign/100.0,"domestic_ratio":domestic/100.0,
+                            "data_date":date_match.group(1) if date_match else None})
     except Exception as e:
-        print("BACKTEST_ERROR",type(e).__name__,str(e),flush=True)
-    finally:
-        BACKTEST_RUNNING=False
+        payload["error"]=f"{type(e).__name__}: {e}"
+    FOREIGN_CACHE["data"]=payload; FOREIGN_CACHE["created_at"]=time.time()
+    return payload
 
 def stock_detail_payload(symbol):
     symbol=symbol.upper()
@@ -436,7 +376,6 @@ def stock_detail_payload(symbol):
 @app.on_event("startup")
 def startup():
     threading.Thread(target=run_scan,daemon=True).start()
-    threading.Thread(target=refresh_backtest,daemon=True).start()
     threading.Thread(target=scheduler_loop,daemon=True).start()
 
 @app.get("/")
@@ -454,6 +393,9 @@ def rescan():
 def stock_detail(symbol:str):
     try: return stock_detail_payload(symbol)
     except Exception as e: return {"ok":False,"error":f"{type(e).__name__}: {e}"}
+
+@app.get("/api/foreign-flow")
+def foreign_flow(): return foreign_flow_payload()
 
 @app.get("/api/health")
 def health(): return {"ok":True,"service":"BIST VaST RADAR","scan_running":SCAN_RUNNING,"last_scan":LAST_SCAN,"universe_size":len(UNIVERSE)}
