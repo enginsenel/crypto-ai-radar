@@ -40,6 +40,8 @@ CACHE_TTL=60*30
 SCAN_LOCK=threading.Lock()
 SCAN_RUNNING=False
 LAST_SCAN=None
+BACKTEST_CACHE={"data":None,"created_at":0}
+BACKTEST_TTL=6*60*60
 
 def db():
     con=sqlite3.connect(DB_PATH,check_same_thread=False)
@@ -291,8 +293,75 @@ def dashboard_payload():
     cum=1.0
     for h in perf:
         cum*=1+h["avg_return"]; h["cumulative_return"]=cum-1
-    return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf,"heatmap":heatmap}
+    bt=None
+    try: bt=walk_forward_backtest()
+    except Exception as e: bt={"error":f"{type(e).__name__}: {e}","points":[]}
+    return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf,"heatmap":heatmap,"backtest":bt}
 
+
+
+def walk_forward_backtest(days=60,retrain_every=10):
+    now=time.time()
+    if BACKTEST_CACHE["data"] is not None and now-BACKTEST_CACHE["created_at"]<BACKTEST_TTL:
+        return BACKTEST_CACHE["data"]
+    bench=fetch_daily("XU100.IS","2y")
+    data=load_universe()
+    common_dates=sorted(set(bench.date))
+    common_dates=common_dates[-(days+260):]
+    results=[]
+    model=None; fcols=None
+    for step,test_date in enumerate(common_dates[-days:]):
+        if model is None or step%retrain_every==0:
+            frames=[]
+            for sym,df in data.items():
+                hist=df[df.date<test_date].copy()
+                if len(hist)<240: continue
+                X=features(hist,bench[bench.date<test_date])
+                y=hist.close.shift(-1)/hist.close-1
+                z=X.copy(); z["target"]=(y>0).astype(int); z["date"]=hist.date
+                z=z.iloc[:-1].dropna()
+                if len(z)>120:
+                    fcols=list(X.columns); frames.append(z.tail(320))
+            if not frames: continue
+            train=pd.concat(frames,ignore_index=True).dropna()
+            model=LGBMClassifier(n_estimators=240,learning_rate=.035,num_leaves=27,min_child_samples=60,
+                subsample=.85,subsample_freq=1,colsample_bytree=.82,reg_alpha=.15,reg_lambda=.5,
+                class_weight="balanced",random_state=77,n_jobs=2,verbosity=-1)
+            model.fit(train[fcols],train.target)
+
+        day_rows=[]
+        for sym,df in data.items():
+            hist=df[df.date<=test_date].copy()
+            nxt=df[df.date>test_date].head(1)
+            if len(hist)<240 or nxt.empty: continue
+            X=features(hist,bench[bench.date<=test_date])
+            last=X.iloc[[-1]]
+            if last.isna().any(axis=None): continue
+            prob=float(model.predict_proba(last[fcols])[:,1][0])
+            rel=float(last["rel20"].iloc[0]); vz=float(last["volume_z"].iloc[0]); vol=float(last["vol20"].iloc[0]); trend=float(last["ema20"].iloc[0])
+            score=100*(0.68*prob+0.12*((max(-.25,min(.25,rel))+.25)/.5)+0.08*((max(-3,min(3,vz))+3)/6)+0.08*((max(-.20,min(.20,trend))+.20)/.4)+0.04*(1-(max(0,min(.12,vol))/.12)))
+            ret=float(nxt.close.iloc[0]/hist.close.iloc[-1]-1)
+            day_rows.append((score,ret))
+        if len(day_rows)<20: continue
+        day_rows.sort(reverse=True,key=lambda x:x[0])
+        vast=float(np.mean([r[1] for r in day_rows[:12]]))
+        bcur=bench[bench.date<=test_date]
+        bnxt=bench[bench.date>test_date].head(1)
+        if bcur.empty or bnxt.empty: continue
+        bret=float(bnxt.close.iloc[0]/bcur.close.iloc[-1]-1)
+        results.append({"date":test_date,"vast_return":vast,"bist100_return":bret,"excess_return":vast-bret})
+    cv=1.0; cb=1.0; peak=1.0; maxdd=0.0
+    hit=[]
+    for r in results:
+        cv*=1+r["vast_return"]; cb*=1+r["bist100_return"]; peak=max(peak,cv); maxdd=min(maxdd,cv/peak-1)
+        r["vast_cumulative"]=cv-1; r["bist100_cumulative"]=cb-1
+        hit.append(r["vast_return"]>0)
+    payload={"points":results,"days":len(results),
+             "vast_total_return":cv-1,"bist100_total_return":cb-1,"excess_total_return":(cv-1)-(cb-1),
+             "hit_rate":float(np.mean(hit)) if hit else None,"max_drawdown":maxdd,
+             "note":"Mevcut BIST100 evreniyle walk-forward simülasyon; tarihsel endeks üyeliği henüz uygulanmadığı için survivorship bias içerebilir."}
+    BACKTEST_CACHE["data"]=payload; BACKTEST_CACHE["created_at"]=time.time()
+    return payload
 
 def stock_detail_payload(symbol):
     symbol=symbol.upper()
