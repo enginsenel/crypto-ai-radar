@@ -55,6 +55,14 @@ def db():
       balanced_accuracy REAL, universe_count INTEGER, market_regime TEXT,
       xu100_return20 REAL, xu100_last REAL, xu100_return1 REAL,
       xu100_up_probability REAL, xu100_model_balanced_accuracy REAL)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS universe_scores(
+      scan_date TEXT NOT NULL, symbol TEXT NOT NULL, score REAL NOT NULL,
+      probability_1d REAL, probability_3d REAL, probability_5d REAL,
+      close REAL, day_return REAL, rel20 REAL, volume_z REAL, rsi REAL,
+      PRIMARY KEY(scan_date,symbol))""")
+    for col in ("probability_3d","probability_5d"):
+        try: con.execute(f"ALTER TABLE picks ADD COLUMN {col} REAL")
+        except Exception: pass
     con.commit(); return con
 
 def fetch_daily(symbol,range_="2y"):
@@ -124,72 +132,77 @@ def load_universe():
 def train_and_rank():
     bench=fetch_daily("XU100.IS")
     data=load_universe()
-    frames=[]; latest=[]
-    fcols=None
+    frames=[]; latest=[]; fcols=None
     for sym,df in data.items():
-        X=features(df,bench); y=(df.close.shift(-1)/df.close-1)
-        z=X.copy(); z["target"]=(y>0).astype(int); z["next_ret"]=y; z["date"]=df.date; z["symbol"]=sym
+        X=features(df,bench)
+        z=X.copy()
+        for h in (1,3,5):
+            y=df.close.shift(-h)/df.close-1
+            z[f"target_{h}d"]=(y>0).astype(int)
+        z["date"]=df.date; z["symbol"]=sym
         z=z.dropna()
         if len(z)<180: continue
         fcols=list(X.columns)
-        frames.append(z.iloc[:-1].tail(360))
+        frames.append(z.iloc[:-5].tail(360))
         last=X.iloc[[-1]].copy()
         if last.isna().any(axis=None): continue
         last["symbol"]=sym; last["date"]=df.date.iloc[-1]; last["close"]=df.close.iloc[-1]
+        last["day_return"]=float(df.close.pct_change().iloc[-1])
         last["rsi_raw"]=float(rsi(df.close,14).iloc[-1]); latest.append(last)
     if not frames or not latest: raise RuntimeError("Yeterli BIST verisi alinamadi")
-    train=pd.concat(frames,ignore_index=True).dropna()
-    train=train.sort_values("date").reset_index(drop=True)
+
+    train=pd.concat(frames,ignore_index=True).dropna().sort_values("date").reset_index(drop=True)
     cutoff=max(1000,int(len(train)*0.82))
     tr=train.iloc[:cutoff]; va=train.iloc[cutoff:]
-    model=LGBMClassifier(n_estimators=320,learning_rate=.03,num_leaves=31,min_child_samples=55,
-        subsample=.85,subsample_freq=1,colsample_bytree=.82,reg_alpha=.15,reg_lambda=.5,
-        class_weight="balanced",random_state=42,n_jobs=2,verbosity=-1)
-    model.fit(tr[fcols],tr.target)
-    pv=model.predict_proba(va[fcols])[:,1]; pred=(pv>=.5).astype(int)
-    bal=float(balanced_accuracy_score(va.target,pred))
-    try: auc=float(roc_auc_score(va.target,pv))
-    except Exception: auc=None
-    model.fit(train[fcols],train.target)
-
     latest_df=pd.concat(latest,ignore_index=True)
-    probs=model.predict_proba(latest_df[fcols])[:,1]
-    latest_df["probability"]=probs
-    # Ranking blends model probability with relative strength and liquidity/volatility discipline.
+    metrics={}
+    for h in (1,3,5):
+        target=f"target_{h}d"
+        model=LGBMClassifier(n_estimators=320,learning_rate=.03,num_leaves=31,min_child_samples=55,
+            subsample=.85,subsample_freq=1,colsample_bytree=.82,reg_alpha=.15,reg_lambda=.5,
+            class_weight="balanced",random_state=42+h,n_jobs=2,verbosity=-1)
+        model.fit(tr[fcols],tr[target])
+        pv=model.predict_proba(va[fcols])[:,1]
+        bal=float(balanced_accuracy_score(va[target],(pv>=.5).astype(int)))
+        try: auc=float(roc_auc_score(va[target],pv))
+        except Exception: auc=None
+        metrics[h]={"balanced_accuracy":bal,"auc":auc}
+        model.fit(train[fcols],train[target])
+        latest_df[f"probability_{h}d"]=model.predict_proba(latest_df[fcols])[:,1]
+
     rel=latest_df["rel20"].clip(-.25,.25).fillna(0)
     vz=latest_df["volume_z"].clip(-3,3).fillna(0)
     vol=latest_df["vol20"].clip(0,.12).fillna(.04)
     trend=latest_df["ema20"].clip(-.20,.20).fillna(0)
-    latest_df["score"]=100*(0.68*latest_df.probability + 0.12*((rel+.25)/.5) + 0.08*((vz+3)/6) + 0.08*((trend+.20)/.4) + 0.04*(1-(vol/.12)))
-    latest_df=latest_df.sort_values("score",ascending=False).head(12).reset_index(drop=True)
+    ensemble=(.50*latest_df["probability_1d"]+.30*latest_df["probability_3d"]+.20*latest_df["probability_5d"])
+    latest_df["probability"]=latest_df["probability_1d"]
+    latest_df["score"]=100*(0.68*ensemble + 0.12*((rel+.25)/.5) + 0.08*((vz+3)/6) + 0.08*((trend+.20)/.4) + 0.04*(1-(vol/.12)))
+    all_scores=latest_df.sort_values("score",ascending=False).reset_index(drop=True)
+    top12=all_scores.head(12).copy().reset_index(drop=True)
 
     bret20=float(bench.close.pct_change(20).iloc[-1]) if len(bench)>21 else 0
     bret1=float(bench.close.pct_change(1).iloc[-1]) if len(bench)>1 else 0
     blast=float(bench.close.iloc[-1])
-    bx=features(bench,None)
-    bz=bx.copy()
-    by=(bench.close.shift(-1)/bench.close-1>0).astype(int)
-    bz["target"]=by
-    bz=bz.dropna()
+    bx=features(bench,None); bz=bx.copy()
+    by=(bench.close.shift(-1)/bench.close-1>0).astype(int); bz["target"]=by; bz=bz.dropna()
     idx_prob=None; idx_bal=None
     try:
-        cut=max(120,int(len(bz)*0.80))
-        itr=bz.iloc[:cut]; iva=bz.iloc[cut:]
+        cut=max(120,int(len(bz)*0.80)); itr=bz.iloc[:cut]; iva=bz.iloc[cut:]
         im=LGBMClassifier(n_estimators=240,learning_rate=.035,num_leaves=23,min_child_samples=35,
             subsample=.9,subsample_freq=1,colsample_bytree=.85,reg_alpha=.1,reg_lambda=.4,
             class_weight="balanced",random_state=7,n_jobs=2,verbosity=-1)
-        icols=list(bx.columns)
-        im.fit(itr[icols],itr.target)
+        icols=list(bx.columns); im.fit(itr[icols],itr.target)
         ip=im.predict_proba(iva[icols])[:,1]
         idx_bal=float(balanced_accuracy_score(iva.target,(ip>=.5).astype(int)))
         im.fit(bz[icols],bz.target)
         idx_prob=float(im.predict_proba(bx.dropna().iloc[[-1]][icols])[:,1][0])
-    except Exception:
-        pass
+    except Exception: pass
     regime="BULLISH" if bret20>.03 else "BEARISH" if bret20<-.03 else "NEUTRAL"
-    return latest_df,{"auc":auc,"balanced_accuracy":bal,"universe_count":len(data),"market_regime":regime,
-        "xu100_return20":bret20,"xu100_last":blast,"xu100_return1":bret1,
-        "xu100_up_probability":idx_prob,"xu100_model_balanced_accuracy":idx_bal}
+    meta={"auc":metrics[1]["auc"],"balanced_accuracy":metrics[1]["balanced_accuracy"],"universe_count":len(data),
+          "market_regime":regime,"xu100_return20":bret20,"xu100_last":blast,"xu100_return1":bret1,
+          "xu100_up_probability":idx_prob,"xu100_model_balanced_accuracy":idx_bal,
+          "horizon_metrics":metrics}
+    return top12,all_scores,meta
 
 def settle_previous(latest_date):
     con=db(); rows=con.execute("SELECT * FROM picks WHERE settled=0 AND scan_date<?",(latest_date,)).fetchall()
@@ -213,16 +226,22 @@ def run_scan(force=False):
         if SCAN_RUNNING: return
         SCAN_RUNNING=True
     try:
-        picks,meta=train_and_rank()
+        picks,all_scores,meta=train_and_rank()
         scan_date=str(picks.date.iloc[0])
         settle_previous(scan_date)
         con=db()
         if force: con.execute("DELETE FROM picks WHERE scan_date=?",(scan_date,))
+        con.execute("DELETE FROM universe_scores WHERE scan_date=?",(scan_date,))
         for i,row in picks.iterrows():
-            con.execute("""INSERT OR REPLACE INTO picks(scan_date,rank,symbol,score,probability,close,rsi,rel20,volume_z,volatility)
-                         VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                        (scan_date,i+1,row.symbol,float(row.score),float(row.probability),float(row.close),
+            con.execute("""INSERT OR REPLACE INTO picks(scan_date,rank,symbol,score,probability,probability_3d,probability_5d,close,rsi,rel20,volume_z,volatility)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (scan_date,i+1,row.symbol,float(row.score),float(row.probability_1d),float(row.probability_3d),float(row.probability_5d),float(row.close),
                          float(row.rsi_raw),float(row.rel20),float(row.volume_z),float(row.vol20)))
+        for _,row in all_scores.iterrows():
+            con.execute("""INSERT OR REPLACE INTO universe_scores(scan_date,symbol,score,probability_1d,probability_3d,probability_5d,close,day_return,rel20,volume_z,rsi)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                        (scan_date,row.symbol,float(row.score),float(row.probability_1d),float(row.probability_3d),float(row.probability_5d),
+                         float(row.close),float(row.day_return),float(row.rel20),float(row.volume_z),float(row.rsi_raw)))
         for col in ("xu100_last","xu100_return1","xu100_up_probability","xu100_model_balanced_accuracy"):
             try: con.execute(f"ALTER TABLE scans ADD COLUMN {col} REAL")
             except Exception: pass
@@ -256,6 +275,7 @@ def dashboard_payload():
         if not SCAN_RUNNING: threading.Thread(target=run_scan,daemon=True).start()
         return {"ok":True,"status":"warming"}
     picks=[dict(r) for r in con.execute("SELECT * FROM picks WHERE scan_date=? ORDER BY rank",(scan["scan_date"],)).fetchall()]
+    heatmap=[dict(r) for r in con.execute("SELECT * FROM universe_scores WHERE scan_date=? ORDER BY score DESC",(scan["scan_date"],)).fetchall()]
     hist=[]
     dates=[r["scan_date"] for r in con.execute("SELECT scan_date FROM scans ORDER BY scan_date DESC LIMIT 30").fetchall()]
     for d in dates:
@@ -263,13 +283,15 @@ def dashboard_payload():
         settled=[x for x in rs if x["settled"]]
         avg=float(np.mean([x["next_return"] for x in settled])) if settled else None
         hit=float(np.mean([x["next_return"]>0 for x in settled])) if settled else None
-        hist.append({"date":d,"avg_return":avg,"hit_rate":hit,"count":len(settled)})
+        best=max([x["next_return"] for x in settled],default=None)
+        worst=min([x["next_return"] for x in settled],default=None)
+        hist.append({"date":d,"avg_return":avg,"hit_rate":hit,"count":len(settled),"best_return":best,"worst_return":worst})
     con.close()
     perf=[h for h in reversed(hist) if h["avg_return"] is not None]
     cum=1.0
     for h in perf:
         cum*=1+h["avg_return"]; h["cumulative_return"]=cum-1
-    return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf}
+    return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf,"heatmap":heatmap}
 
 
 def stock_detail_payload(symbol):
@@ -319,6 +341,8 @@ def stock_detail_payload(symbol):
         "day_return":float(df.close.pct_change().iloc[-1]),
         "vast_score":float(pick["score"]) if pick else None,
         "probability":float(pick["probability"]) if pick else None,
+        "probability_3d":float(pick["probability_3d"]) if pick and pick["probability_3d"] is not None else None,
+        "probability_5d":float(pick["probability_5d"]) if pick and pick["probability_5d"] is not None else None,
         "reasons":reasons,"components":components,"candles":rows
     }
 
