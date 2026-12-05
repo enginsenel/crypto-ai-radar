@@ -53,7 +53,8 @@ def db():
     con.execute("""CREATE TABLE IF NOT EXISTS scans(
       scan_date TEXT PRIMARY KEY, created_at INTEGER, model_auc REAL,
       balanced_accuracy REAL, universe_count INTEGER, market_regime TEXT,
-      xu100_return20 REAL)""")
+      xu100_return20 REAL, xu100_last REAL, xu100_return1 REAL,
+      xu100_up_probability REAL, xu100_model_balanced_accuracy REAL)""")
     con.commit(); return con
 
 def fetch_daily(symbol,range_="2y"):
@@ -163,8 +164,32 @@ def train_and_rank():
     latest_df=latest_df.sort_values("score",ascending=False).head(12).reset_index(drop=True)
 
     bret20=float(bench.close.pct_change(20).iloc[-1]) if len(bench)>21 else 0
+    bret1=float(bench.close.pct_change(1).iloc[-1]) if len(bench)>1 else 0
+    blast=float(bench.close.iloc[-1])
+    bx=features(bench,None)
+    bz=bx.copy()
+    by=(bench.close.shift(-1)/bench.close-1>0).astype(int)
+    bz["target"]=by
+    bz=bz.dropna()
+    idx_prob=None; idx_bal=None
+    try:
+        cut=max(120,int(len(bz)*0.80))
+        itr=bz.iloc[:cut]; iva=bz.iloc[cut:]
+        im=LGBMClassifier(n_estimators=240,learning_rate=.035,num_leaves=23,min_child_samples=35,
+            subsample=.9,subsample_freq=1,colsample_bytree=.85,reg_alpha=.1,reg_lambda=.4,
+            class_weight="balanced",random_state=7,n_jobs=2,verbosity=-1)
+        icols=list(bx.columns)
+        im.fit(itr[icols],itr.target)
+        ip=im.predict_proba(iva[icols])[:,1]
+        idx_bal=float(balanced_accuracy_score(iva.target,(ip>=.5).astype(int)))
+        im.fit(bz[icols],bz.target)
+        idx_prob=float(im.predict_proba(bx.dropna().iloc[[-1]][icols])[:,1][0])
+    except Exception:
+        pass
     regime="BULLISH" if bret20>.03 else "BEARISH" if bret20<-.03 else "NEUTRAL"
-    return latest_df,{"auc":auc,"balanced_accuracy":bal,"universe_count":len(data),"market_regime":regime,"xu100_return20":bret20}
+    return latest_df,{"auc":auc,"balanced_accuracy":bal,"universe_count":len(data),"market_regime":regime,
+        "xu100_return20":bret20,"xu100_last":blast,"xu100_return1":bret1,
+        "xu100_up_probability":idx_prob,"xu100_model_balanced_accuracy":idx_bal}
 
 def settle_previous(latest_date):
     con=db(); rows=con.execute("SELECT * FROM picks WHERE settled=0 AND scan_date<?",(latest_date,)).fetchall()
@@ -198,9 +223,13 @@ def run_scan(force=False):
                          VALUES(?,?,?,?,?,?,?,?,?,?)""",
                         (scan_date,i+1,row.symbol,float(row.score),float(row.probability),float(row.close),
                          float(row.rsi_raw),float(row.rel20),float(row.volume_z),float(row.vol20)))
-        con.execute("""INSERT OR REPLACE INTO scans(scan_date,created_at,model_auc,balanced_accuracy,universe_count,market_regime,xu100_return20)
-                     VALUES(?,?,?,?,?,?,?)""",
-                    (scan_date,int(time.time()),meta["auc"],meta["balanced_accuracy"],meta["universe_count"],meta["market_regime"],meta["xu100_return20"]))
+        for col in ("xu100_last","xu100_return1","xu100_up_probability","xu100_model_balanced_accuracy"):
+            try: con.execute(f"ALTER TABLE scans ADD COLUMN {col} REAL")
+            except Exception: pass
+        con.execute("""INSERT OR REPLACE INTO scans(scan_date,created_at,model_auc,balanced_accuracy,universe_count,market_regime,xu100_return20,xu100_last,xu100_return1,xu100_up_probability,xu100_model_balanced_accuracy)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    (scan_date,int(time.time()),meta["auc"],meta["balanced_accuracy"],meta["universe_count"],meta["market_regime"],meta["xu100_return20"],
+                     meta["xu100_last"],meta["xu100_return1"],meta["xu100_up_probability"],meta["xu100_model_balanced_accuracy"]))
         con.commit(); con.close(); LAST_SCAN=scan_date
         print("VAST_SCAN_READY",scan_date,meta,flush=True)
     except Exception as e:
