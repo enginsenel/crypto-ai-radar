@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+import math, sqlite3, threading, time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import requests
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from lightgbm import LGBMClassifier
+from sklearn.metrics import balanced_accuracy_score, roc_auc_score
+
+ROOT=Path(__file__).resolve().parent
+DB_PATH=ROOT/"bist_vast.db"
+IST=ZoneInfo("Europe/Istanbul")
+YAHOO="https://query1.finance.yahoo.com/v8/finance/chart"
+app=FastAPI(title="BIST VAST RADAR",version="0.1.0")
+
+# Liquid BIST universe for the MVP. We will sync exact quarterly BIST100 membership later.
+UNIVERSE=[
+"AEFES","AGHOL","AHGAZ","AKBNK","AKCNS","AKFYE","ALARK","ALBRK","ARCLK","ASELS",
+"ASTOR","BIMAS","BRSAN","BRYAT","CCOLA","CIMSA","CWENE","DOAS","ECILC","EGEEN",
+"EKGYO","ENJSA","ENKAI","ENERY","EREGL","FROTO","GARAN","GENIL","GESAN","GLRMK",
+"GUBRF","HALKB","ISCTR","ISMEN","KARSN","KCHOL","KONTR","KOZAA","KOZAL","KRDMD",
+"MAVI","MGROS","MIATK","MPARK","ODAS","ODINE","OTKAR","OYAKC","PETKM","PGSUS",
+"SAHOL","SASA","SISE","SKBNK","SOKM","TABGD","TAVHL","TCELL","THYAO","TKFEN",
+"TOASO","TRMET","TSKB","TTKOM","TTRAK","TUPRS","TURSG","ULKER","VAKBN","VESBE",
+"YEOTK","YKBNK","AKSA","ANHYT","BTCIM","CVKMD","ENJSA","KCAER","LOGO","QUAGR"
+]
+UNIVERSE=list(dict.fromkeys(UNIVERSE))
+
+DATA_CACHE={}
+CACHE_TTL=60*30
+SCAN_LOCK=threading.Lock()
+SCAN_RUNNING=False
+LAST_SCAN=None
+
+def db():
+    con=sqlite3.connect(DB_PATH,check_same_thread=False)
+    con.row_factory=sqlite3.Row
+    con.execute("""CREATE TABLE IF NOT EXISTS picks(
+      scan_date TEXT NOT NULL, rank INTEGER NOT NULL, symbol TEXT NOT NULL,
+      score REAL NOT NULL, probability REAL NOT NULL, close REAL NOT NULL,
+      rsi REAL, rel20 REAL, volume_z REAL, volatility REAL,
+      next_close REAL, next_return REAL, settled INTEGER DEFAULT 0,
+      PRIMARY KEY(scan_date,rank))""")
+    con.execute("""CREATE TABLE IF NOT EXISTS scans(
+      scan_date TEXT PRIMARY KEY, created_at INTEGER, model_auc REAL,
+      balanced_accuracy REAL, universe_count INTEGER, market_regime TEXT,
+      xu100_return20 REAL)""")
+    con.commit(); return con
+
+def fetch_daily(symbol,range_="2y"):
+    key=(symbol,range_)
+    now=time.time()
+    if key in DATA_CACHE and now-DATA_CACHE[key][0]<CACHE_TTL:
+        return DATA_CACHE[key][1].copy()
+    ticker=symbol if symbol.startswith("^") or symbol.endswith(".IS") else symbol+".IS"
+    url=f"{YAHOO}/{ticker}"
+    r=requests.get(url,params={"range":range_,"interval":"1d","includePrePost":"false","events":"div,splits"},timeout=10,
+                   headers={"User-Agent":"Mozilla/5.0"})
+    r.raise_for_status(); j=r.json()["chart"]["result"][0]
+    ts=j.get("timestamp") or []; q=j["indicators"]["quote"][0]; adj=(j["indicators"].get("adjclose") or [{}])[0].get("adjclose")
+    rows=[]
+    for i,t in enumerate(ts):
+        try:
+            close=float((adj or q["close"])[i]); open_=float(q["open"][i]); high=float(q["high"][i]); low=float(q["low"][i]); vol=float(q["volume"][i] or 0)
+            if not all(np.isfinite([close,open_,high,low])): continue
+            rows.append({"time":int(t),"date":datetime.fromtimestamp(t,timezone.utc).date().isoformat(),
+                         "open":open_,"high":high,"low":low,"close":close,"volume":vol})
+        except Exception: pass
+    if not rows: raise RuntimeError("bos veri")
+    df=pd.DataFrame(rows).drop_duplicates("date").sort_values("time").reset_index(drop=True)
+    DATA_CACHE[key]=(now,df.copy()); return df
+
+def rsi(s,n=14):
+    d=s.diff(); up=d.clip(lower=0).rolling(n).mean(); dn=(-d.clip(upper=0)).rolling(n).mean()
+    rs=up/dn.replace(0,np.nan); return (100-100/(1+rs)).fillna(50)
+
+def features(df,bench=None):
+    c=df.close; v=df.volume
+    x=pd.DataFrame(index=df.index)
+    for n in (1,2,3,5,10,20,60): x[f"ret{n}"]=c.pct_change(n)
+    for n in (5,10,20,50,100,200):
+        ema=c.ewm(span=n,adjust=False).mean(); x[f"ema{n}"]=c/ema-1
+    x["rsi7"]=(rsi(c,7)-50)/50; x["rsi14"]=(rsi(c,14)-50)/50; x["rsi28"]=(rsi(c,28)-50)/50
+    ret=c.pct_change()
+    for n in (10,20,60): x[f"vol{n}"]=ret.rolling(n).std()
+    x["range"]=(df.high-df.low)/c
+    x["body"]=(df.close-df.open)/df.open
+    x["volume_z"]=(v-v.rolling(20).mean())/v.rolling(20).std()
+    x["volume_ratio"]=v/v.rolling(20).mean()
+    x["breakout20"]=c/c.rolling(20).max()-1
+    x["drawdown60"]=c/c.rolling(60).max()-1
+    x["ma20_50"]=c.rolling(20).mean()/c.rolling(50).mean()-1
+    if bench is not None and len(bench):
+        b=bench.set_index("date").close
+        tmp=pd.Series(df.date.map(b),index=df.index,dtype=float)
+        x["rel5"]=c.pct_change(5)-tmp.pct_change(5)
+        x["rel20"]=c.pct_change(20)-tmp.pct_change(20)
+    else:
+        x["rel5"]=0; x["rel20"]=0
+    return x.replace([np.inf,-np.inf],np.nan)
+
+def load_universe():
+    out={}
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        fut={ex.submit(fetch_daily,s):s for s in UNIVERSE}
+        for f in as_completed(fut):
+            s=fut[f]
+            try:
+                d=f.result()
+                if len(d)>=260: out[s]=d
+            except Exception: pass
+    return out
+
+def train_and_rank():
+    bench=fetch_daily("XU100.IS")
+    data=load_universe()
+    frames=[]; latest=[]
+    fcols=None
+    for sym,df in data.items():
+        X=features(df,bench); y=(df.close.shift(-1)/df.close-1)
+        z=X.copy(); z["target"]=(y>0).astype(int); z["next_ret"]=y; z["date"]=df.date; z["symbol"]=sym
+        z=z.dropna()
+        if len(z)<180: continue
+        fcols=list(X.columns)
+        frames.append(z.iloc[:-1].tail(360))
+        last=X.iloc[[-1]].copy()
+        if last.isna().any(axis=None): continue
+        last["symbol"]=sym; last["date"]=df.date.iloc[-1]; last["close"]=df.close.iloc[-1]
+        last["rsi_raw"]=float(rsi(df.close,14).iloc[-1]); latest.append(last)
+    if not frames or not latest: raise RuntimeError("Yeterli BIST verisi alinamadi")
+    train=pd.concat(frames,ignore_index=True).dropna()
+    train=train.sort_values("date").reset_index(drop=True)
+    cutoff=max(1000,int(len(train)*0.82))
+    tr=train.iloc[:cutoff]; va=train.iloc[cutoff:]
+    model=LGBMClassifier(n_estimators=320,learning_rate=.03,num_leaves=31,min_child_samples=55,
+        subsample=.85,subsample_freq=1,colsample_bytree=.82,reg_alpha=.15,reg_lambda=.5,
+        class_weight="balanced",random_state=42,n_jobs=2,verbosity=-1)
+    model.fit(tr[fcols],tr.target)
+    pv=model.predict_proba(va[fcols])[:,1]; pred=(pv>=.5).astype(int)
+    bal=float(balanced_accuracy_score(va.target,pred))
+    try: auc=float(roc_auc_score(va.target,pv))
+    except Exception: auc=None
+    model.fit(train[fcols],train.target)
+
+    latest_df=pd.concat(latest,ignore_index=True)
+    probs=model.predict_proba(latest_df[fcols])[:,1]
+    latest_df["probability"]=probs
+    # Ranking blends model probability with relative strength and liquidity/volatility discipline.
+    rel=latest_df["rel20"].clip(-.25,.25).fillna(0)
+    vz=latest_df["volume_z"].clip(-3,3).fillna(0)
+    vol=latest_df["vol20"].clip(0,.12).fillna(.04)
+    trend=latest_df["ema20"].clip(-.20,.20).fillna(0)
+    latest_df["score"]=100*(0.68*latest_df.probability + 0.12*((rel+.25)/.5) + 0.08*((vz+3)/6) + 0.08*((trend+.20)/.4) + 0.04*(1-(vol/.12)))
+    latest_df=latest_df.sort_values("score",ascending=False).head(12).reset_index(drop=True)
+
+    bret20=float(bench.close.pct_change(20).iloc[-1]) if len(bench)>21 else 0
+    regime="BULLISH" if bret20>.03 else "BEARISH" if bret20<-.03 else "NEUTRAL"
+    return latest_df,{"auc":auc,"balanced_accuracy":bal,"universe_count":len(data),"market_regime":regime,"xu100_return20":bret20}
+
+def settle_previous(latest_date):
+    con=db(); rows=con.execute("SELECT * FROM picks WHERE settled=0 AND scan_date<?",(latest_date,)).fetchall()
+    bysym={}
+    for r in rows:
+        sym=r["symbol"]
+        if sym not in bysym:
+            try: bysym[sym]=fetch_daily(sym,"6mo")
+            except Exception: continue
+        df=bysym[sym]
+        nxt=df[df.date>r["scan_date"]]
+        if nxt.empty: continue
+        row=nxt.iloc[0]; nr=float(row.close/r["close"]-1)
+        con.execute("UPDATE picks SET next_close=?,next_return=?,settled=1 WHERE scan_date=? AND rank=?",
+                    (float(row.close),nr,r["scan_date"],r["rank"]))
+    con.commit(); con.close()
+
+def run_scan(force=False):
+    global SCAN_RUNNING,LAST_SCAN
+    with SCAN_LOCK:
+        if SCAN_RUNNING: return
+        SCAN_RUNNING=True
+    try:
+        picks,meta=train_and_rank()
+        scan_date=str(picks.date.iloc[0])
+        settle_previous(scan_date)
+        con=db()
+        if force: con.execute("DELETE FROM picks WHERE scan_date=?",(scan_date,))
+        for i,row in picks.iterrows():
+            con.execute("""INSERT OR REPLACE INTO picks(scan_date,rank,symbol,score,probability,close,rsi,rel20,volume_z,volatility)
+                         VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                        (scan_date,i+1,row.symbol,float(row.score),float(row.probability),float(row.close),
+                         float(row.rsi_raw),float(row.rel20),float(row.volume_z),float(row.vol20)))
+        con.execute("""INSERT OR REPLACE INTO scans(scan_date,created_at,model_auc,balanced_accuracy,universe_count,market_regime,xu100_return20)
+                     VALUES(?,?,?,?,?,?,?)""",
+                    (scan_date,int(time.time()),meta["auc"],meta["balanced_accuracy"],meta["universe_count"],meta["market_regime"],meta["xu100_return20"]))
+        con.commit(); con.close(); LAST_SCAN=scan_date
+        print("VAST_SCAN_READY",scan_date,meta,flush=True)
+    except Exception as e:
+        print("VAST_SCAN_ERROR",type(e).__name__,str(e),flush=True)
+    finally:
+        SCAN_RUNNING=False
+
+def scheduler_loop():
+    while True:
+        try:
+            now=datetime.now(IST)
+            con=db(); last=con.execute("SELECT scan_date FROM scans ORDER BY scan_date DESC LIMIT 1").fetchone(); con.close()
+            today=now.date().isoformat()
+            if now.weekday()<5 and now.hour>=18 and (not last or last["scan_date"]!=today):
+                run_scan()
+        except Exception as e: print("SCHEDULER_ERROR",e,flush=True)
+        time.sleep(600)
+
+def dashboard_payload():
+    con=db(); scan=con.execute("SELECT * FROM scans ORDER BY scan_date DESC LIMIT 1").fetchone()
+    if not scan:
+        con.close()
+        global SCAN_RUNNING
+        if not SCAN_RUNNING: threading.Thread(target=run_scan,daemon=True).start()
+        return {"ok":True,"status":"warming"}
+    picks=[dict(r) for r in con.execute("SELECT * FROM picks WHERE scan_date=? ORDER BY rank",(scan["scan_date"],)).fetchall()]
+    hist=[]
+    dates=[r["scan_date"] for r in con.execute("SELECT scan_date FROM scans ORDER BY scan_date DESC LIMIT 30").fetchall()]
+    for d in dates:
+        rs=[dict(x) for x in con.execute("SELECT * FROM picks WHERE scan_date=? ORDER BY rank",(d,)).fetchall()]
+        settled=[x for x in rs if x["settled"]]
+        avg=float(np.mean([x["next_return"] for x in settled])) if settled else None
+        hit=float(np.mean([x["next_return"]>0 for x in settled])) if settled else None
+        hist.append({"date":d,"avg_return":avg,"hit_rate":hit,"count":len(settled)})
+    con.close()
+    perf=[h for h in reversed(hist) if h["avg_return"] is not None]
+    cum=1.0
+    for h in perf:
+        cum*=1+h["avg_return"]; h["cumulative_return"]=cum-1
+    return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf}
+
+@app.on_event("startup")
+def startup():
+    threading.Thread(target=run_scan,daemon=True).start()
+    threading.Thread(target=scheduler_loop,daemon=True).start()
+
+@app.get("/")
+def home(): return FileResponse(ROOT/"bist_index.html")
+
+@app.get("/api/dashboard")
+def dashboard(): return dashboard_payload()
+
+@app.post("/api/scan")
+def rescan():
+    if not SCAN_RUNNING: threading.Thread(target=run_scan,args=(True,),daemon=True).start()
+    return {"ok":True,"status":"started"}
+
+@app.get("/api/health")
+def health(): return {"ok":True,"service":"BIST VAST RADAR","scan_running":SCAN_RUNNING,"last_scan":LAST_SCAN}
