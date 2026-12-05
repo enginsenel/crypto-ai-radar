@@ -15,6 +15,42 @@ const syms=[['BTC','BTCUSDT'],['ETH','ETHUSDT'],['SUI','SUIUSDT'],['TAO','TAOUSD
 const chart=LightweightCharts.createChart(document.getElementById('chart'),{layout:{background:{type:'solid',color:'transparent'},textColor:'#7e8da5'},grid:{vertLines:{color:'#121c2a'},horzLines:{color:'#121c2a'}},timeScale:{timeVisible:true}});const candles=chart.addSeries(LightweightCharts.CandlestickSeries,{upColor:'#2dd4a8',downColor:'#ff667d',wickUpColor:'#2dd4a8',wickDownColor:'#ff667d',borderVisible:false});const forecast=chart.addSeries(LightweightCharts.LineSeries,{color:'#5ea1ff',lineWidth:2,lineStyle:2});
 function nav(){coins.innerHTML=syms.map(([n,s])=>'<button class="coin '+(s===symbol?'active':'')+'" data-s="'+s+'">'+n+'/USDT</button>').join('');document.querySelectorAll('.coin').forEach(b=>b.onclick=()=>{symbol=b.dataset.s;nav();load()});horizons.innerHTML=[['15m','15M'],['1h','1H'],['4h','4H']].map(([v,t])=>'<button class="hz '+(v===horizon?'active':'')+'" data-h="'+v+'">'+t+'</button>').join('');document.querySelectorAll('.hz').forEach(b=>b.onclick=()=>{horizon=b.dataset.h;nav();load()})}
 const pct=v=>(v*100).toFixed(1)+'%';function bar(id,v){document.getElementById(id).textContent=pct(v);document.getElementById(id+'Bar').style.width=v*100+'%'}const dt=d=>d==='bull'?'BULLISH':d==='bear'?'BEARISH':'NEUTRAL';
-function render(x){const d=x.prediction,p=d.probabilities,cs=x.candles;symbolLabel.textContent=x.symbol+' - 15m - '+horizon.toUpperCase();price.textContent=fmt.format(d.price);candles.setData(cs);chart.timeScale().fitContent();const steps={'15m':1,'1h':4,'4h':16}[horizon],last=cs.at(-1).time;forecast.setData([{time:last,value:d.price},{time:last+steps*900,value:d.target}]);direction.textContent=dt(d.direction);direction.className='big '+(d.direction==='bull'?'green':d.direction==='bear'?'red':'');target.textContent='Model hedefi: '+fmt.format(d.target);bar('bull',p.bull);bar('neutral',p.neutral);bar('bear',p.bear);confidence.textContent=pct(d.confidence);modelAcc.textContent=d.model.balanced_accuracy==null?'-':pct(d.model.balanced_accuracy);samples.textContent=d.model.samples;highAcc.textContent=d.model.high_directional_accuracy==null?'Yetersiz veri':pct(d.model.high_directional_accuracy);evalCount.textContent=x.performance.evaluated;liveAcc.textContent=x.performance.accuracy==null?'Henuz veri yok':pct(x.performance.accuracy);history.innerHTML=x.history.map(r=>{let ps={bull:r.bull,neutral:r.neutral,bear:r.bear},pr=Object.keys(ps).sort((a,b)=>ps[b]-ps[a])[0];return '<tr><td>'+new Date(r.candle_time*1000).toLocaleString('tr-TR')+'</td><td>'+dt(pr)+'</td><td>'+pct(ps[pr])+'</td><td>'+fmt.format(r.target)+'</td><td>'+(r.correct==null?'Bekliyor':r.correct?'Dogru':'Yanlis')+'</td></tr>'}).join('');statusEl.textContent=x.source+' - model aktif';errorEl.style.display='none'}
+function render(x){
+  const cs=x.candles;
+  symbolLabel.textContent=x.symbol+' - 15m - '+horizon.toUpperCase();
+  candles.setData(cs); chart.timeScale().fitContent();
+  const lastClose=cs.length?cs.at(-1).close:null;
+  price.textContent=lastClose==null?'-':fmt.format(lastClose);
+
+  if(!x.prediction){
+    forecast.setData([]);
+    direction.textContent='MODEL HAZIRLANIYOR';
+    direction.className='big';
+    target.textContent='Grafik ve fiyat hazir; AI modeli arka planda egitiliyor.';
+    for(const id of ['bull','neutral','bear']){document.getElementById(id).textContent='-';document.getElementById(id+'Bar').style.width='0%'}
+    confidence.textContent='-';modelAcc.textContent='-';highAcc.textContent='-';samples.textContent='-';
+    statusEl.textContent=x.source+' - model hazirlaniyor...';
+    errorEl.style.display='none';
+    setTimeout(load,5000);
+    return;
+  }
+
+  const d=x.prediction,p=d.probabilities;
+  const steps={'15m':1,'1h':4,'4h':16}[horizon],last=cs.at(-1).time;
+  forecast.setData([{time:last,value:d.price},{time:last+steps*900,value:d.target}]);
+  direction.textContent=dt(d.direction);
+  direction.className='big '+(d.direction==='bull'?'green':d.direction==='bear'?'red':'');
+  target.textContent='Model hedefi: '+fmt.format(d.target);
+  bar('bull',p.bull);bar('neutral',p.neutral);bar('bear',p.bear);
+  confidence.textContent=pct(d.confidence);
+  modelAcc.textContent=d.model.balanced_accuracy==null?'-':pct(d.model.balanced_accuracy);
+  samples.textContent=d.model.samples;
+  highAcc.textContent=d.model.high_directional_accuracy==null?'Yetersiz veri':pct(d.model.high_directional_accuracy);
+  evalCount.textContent=x.performance.evaluated;
+  liveAcc.textContent=x.performance.accuracy==null?'Henuz veri yok':pct(x.performance.accuracy);
+  history.innerHTML=x.history.map(r=>{let ps={bull:r.bull,neutral:r.neutral,bear:r.bear},pr=Object.keys(ps).sort((a,b)=>ps[b]-ps[a])[0];return '<tr><td>'+new Date(r.candle_time*1000).toLocaleString('tr-TR')+'</td><td>'+dt(pr)+'</td><td>'+pct(ps[pr])+'</td><td>'+fmt.format(r.target)+'</td><td>'+(r.correct==null?'Bekliyor':r.correct?'Dogru':'Yanlis')+'</td></tr>'}).join('');
+  statusEl.textContent=x.source+' - model aktif'+(x.latency_ms!=null?' ('+x.latency_ms+' ms)':'');
+  errorEl.style.display='none';
+}
 async function load(){statusEl.textContent='Veri ve model hesaplaniyor...';try{let r=await fetch('/api/market?symbol='+symbol+'&horizon='+horizon),x=await r.json();if(!r.ok)throw Error(x.detail||'Sunucu hatasi');render(x)}catch(e){errorEl.textContent='Hata: '+e.message;errorEl.style.display='block';statusEl.textContent='Baglanti hatasi'}}nav();load();setInterval(load,60000);
 </script></body></html>
