@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import math, sqlite3, threading, time, re, socket
+import math, sqlite3, threading, time, re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -377,10 +377,6 @@ def stock_detail_payload(symbol):
 def startup():
     threading.Thread(target=run_scan,daemon=True).start()
     threading.Thread(target=scheduler_loop,daemon=True).start()
-    def _probe():
-        try: print("SSH_PROBE_RESULT",ssh_probe_temp(),flush=True)
-        except Exception as e: print("SSH_PROBE_ERROR",type(e).__name__,str(e),flush=True)
-    threading.Thread(target=_probe,daemon=True).start()
 
 @app.get("/")
 def home(): return FileResponse(ROOT/"bist_index.html")
@@ -401,23 +397,6 @@ def stock_detail(symbol:str):
 @app.get("/api/foreign-flow")
 def foreign_flow(): return foreign_flow_payload()
 
-
-@app.get("/api/ssh-probe-temp")
-def ssh_probe_temp():
-    host="mt-dawn.guzelhosting.com"
-    ports=[22,2222,2200,222,2022,10022,8022,8822,9922,22022,22222]
-    def one(port):
-        s=socket.socket(socket.AF_INET,socket.SOCK_STREAM); s.settimeout(1.2)
-        try:
-            code=s.connect_ex((host,port))
-            return {"port":port,"open":code==0,"code":code}
-        except Exception as e:
-            return {"port":port,"open":False,"error":str(e)}
-        finally:
-            s.close()
-    with ThreadPoolExecutor(max_workers=len(ports)) as ex:
-        out=list(ex.map(one,ports))
-    return {"host":host,"resolved":socket.gethostbyname(host),"results":out}
 
 @app.get("/api/health")
 def health(): return {"ok":True,"service":"BIST VaST RADAR","scan_running":SCAN_RUNNING,"last_scan":LAST_SCAN,"universe_size":len(UNIVERSE)}
