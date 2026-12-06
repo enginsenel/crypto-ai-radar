@@ -406,16 +406,17 @@ def foreign_flow(): return foreign_flow_payload()
 def ssh_probe_temp():
     host="89.252.182.35"
     ports=[22,2222,2200,222,2022,10022,8022,8822,9922,22022,22222]
-    out=[]
-    for port in ports:
-        s=socket.socket(socket.AF_INET,socket.SOCK_STREAM); s.settimeout(2.5)
+    def one(port):
+        s=socket.socket(socket.AF_INET,socket.SOCK_STREAM); s.settimeout(1.2)
         try:
             code=s.connect_ex((host,port))
-            out.append({"port":port,"open":code==0,"code":code})
+            return {"port":port,"open":code==0,"code":code}
         except Exception as e:
-            out.append({"port":port,"open":False,"error":str(e)})
+            return {"port":port,"open":False,"error":str(e)}
         finally:
             s.close()
+    with ThreadPoolExecutor(max_workers=len(ports)) as ex:
+        out=list(ex.map(one,ports))
     return {"host":host,"results":out}
 
 @app.get("/api/health")
