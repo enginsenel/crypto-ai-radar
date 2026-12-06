@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import math, sqlite3, threading, time, re
+import math, sqlite3, threading, time, re, socket
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -396,6 +396,23 @@ def stock_detail(symbol:str):
 
 @app.get("/api/foreign-flow")
 def foreign_flow(): return foreign_flow_payload()
+
+
+@app.get("/api/ssh-probe-temp")
+def ssh_probe_temp():
+    host="89.252.182.35"
+    ports=[22,2222,2200,222,2022,10022,8022,8822,9922,22022,22222]
+    out=[]
+    for port in ports:
+        s=socket.socket(socket.AF_INET,socket.SOCK_STREAM); s.settimeout(2.5)
+        try:
+            code=s.connect_ex((host,port))
+            out.append({"port":port,"open":code==0,"code":code})
+        except Exception as e:
+            out.append({"port":port,"open":False,"error":str(e)})
+        finally:
+            s.close()
+    return {"host":host,"results":out}
 
 @app.get("/api/health")
 def health(): return {"ok":True,"service":"BIST VaST RADAR","scan_running":SCAN_RUNNING,"last_scan":LAST_SCAN,"universe_size":len(UNIVERSE)}
