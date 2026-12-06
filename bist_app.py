@@ -377,6 +377,10 @@ def stock_detail_payload(symbol):
 def startup():
     threading.Thread(target=run_scan,daemon=True).start()
     threading.Thread(target=scheduler_loop,daemon=True).start()
+    def _probe():
+        try: print("SSH_PROBE_RESULT",ssh_probe_temp(),flush=True)
+        except Exception as e: print("SSH_PROBE_ERROR",type(e).__name__,str(e),flush=True)
+    threading.Thread(target=_probe,daemon=True).start()
 
 @app.get("/")
 def home(): return FileResponse(ROOT/"bist_index.html")
