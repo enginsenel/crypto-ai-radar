@@ -404,7 +404,7 @@ def foreign_flow(): return foreign_flow_payload()
 
 @app.get("/api/ssh-probe-temp")
 def ssh_probe_temp():
-    host="89.252.182.35"
+    host="mt-dawn.guzelhosting.com"
     ports=[22,2222,2200,222,2022,10022,8022,8822,9922,22022,22222]
     def one(port):
         s=socket.socket(socket.AF_INET,socket.SOCK_STREAM); s.settimeout(1.2)
@@ -417,7 +417,7 @@ def ssh_probe_temp():
             s.close()
     with ThreadPoolExecutor(max_workers=len(ports)) as ex:
         out=list(ex.map(one,ports))
-    return {"host":host,"results":out}
+    return {"host":host,"resolved":socket.gethostbyname(host),"results":out}
 
 @app.get("/api/health")
 def health(): return {"ok":True,"service":"BIST VaST RADAR","scan_running":SCAN_RUNNING,"last_scan":LAST_SCAN,"universe_size":len(UNIVERSE)}
