@@ -66,8 +66,8 @@ function render(x){
  scorecard.innerHTML=lastSettled?[
    ['Hit rate',pct(lastSettled.hit_rate)],
    ['TOP12 ortalama',pct(lastSettled.avg_return)],
-   ['En iyi hisse',pct(lastSettled.best_return)],
-   ['En kötü hisse',pct(lastSettled.worst_return)]
+   ['En iyi hisse',(lastSettled.best_symbol?lastSettled.best_symbol+' · ':'')+pct(lastSettled.best_return)],
+   ['En kötü hisse',(lastSettled.worst_symbol?lastSettled.worst_symbol+' · ':'')+pct(lastSettled.worst_return)]
  ].map(v=>'<div class="scoreCard"><span>'+v[0]+'</span><b>'+v[1]+'</b></div>').join(''):'<div class="scoreCard"><span>Durum</span><b>İlk sonuç bekleniyor</b></div>';
  const hm=x.heatmap||[];
  heatmap.innerHTML=hm.map(r=>{const sc=Math.max(0,Math.min(100,r.score));const bg=sc>=60?'rgba(50,230,161,'+(0.12+(sc-60)/80)+')':sc<=45?'rgba(255,99,125,'+(0.12+(45-sc)/70)+')':'rgba(255,200,87,.10)';return '<div class="heatCell" style="background:'+bg+'" onclick="openStock(\''+r.symbol+'\')"><b>'+r.symbol+'</b><span>VaST '+r.score.toFixed(1)+'</span></div>'}).join('');
