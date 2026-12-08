@@ -285,9 +285,13 @@ def dashboard_payload():
         settled=[x for x in rs if x["settled"]]
         avg=float(np.mean([x["next_return"] for x in settled])) if settled else None
         hit=float(np.mean([x["next_return"]>0 for x in settled])) if settled else None
-        best=max([x["next_return"] for x in settled],default=None)
-        worst=min([x["next_return"] for x in settled],default=None)
-        hist.append({"date":d,"avg_return":avg,"hit_rate":hit,"count":len(settled),"best_return":best,"worst_return":worst})
+        best_row=max(settled,key=lambda x:x["next_return"]) if settled else None
+        worst_row=min(settled,key=lambda x:x["next_return"]) if settled else None
+        best=best_row["next_return"] if best_row else None
+        worst=worst_row["next_return"] if worst_row else None
+        hist.append({"date":d,"avg_return":avg,"hit_rate":hit,"count":len(settled),
+                     "best_return":best,"best_symbol":best_row["symbol"] if best_row else None,
+                     "worst_return":worst,"worst_symbol":worst_row["symbol"] if worst_row else None})
     con.close()
     perf=[h for h in reversed(hist) if h["avg_return"] is not None]
     cum=1.0
