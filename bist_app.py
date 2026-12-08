@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import math, sqlite3, threading, time, re
+import math, sqlite3, threading, time, re, os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,7 +15,7 @@ from lightgbm import LGBMClassifier
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
 ROOT=Path(__file__).resolve().parent
-DB_PATH=ROOT/"bist_vast.db"
+DB_PATH=Path(os.getenv("BIST_DB_PATH","/data/bist_vast.db"))
 IST=ZoneInfo("Europe/Istanbul")
 YAHOO="https://query1.finance.yahoo.com/v8/finance/chart"
 app=FastAPI(title="BIST VaST RADAR",version="0.2.0")
