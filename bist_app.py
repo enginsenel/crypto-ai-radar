@@ -289,15 +289,40 @@ def dashboard_payload():
         worst_row=min(settled,key=lambda x:x["next_return"]) if settled else None
         best=best_row["next_return"] if best_row else None
         worst=worst_row["next_return"] if worst_row else None
+        top1=next((x for x in settled if x["rank"]==1),None)
         hist.append({"date":d,"avg_return":avg,"hit_rate":hit,"count":len(settled),
                      "best_return":best,"best_symbol":best_row["symbol"] if best_row else None,
-                     "worst_return":worst,"worst_symbol":worst_row["symbol"] if worst_row else None})
+                     "worst_return":worst,"worst_symbol":worst_row["symbol"] if worst_row else None,
+                     "top1_symbol":top1["symbol"] if top1 else None,
+                     "top1_return":top1["next_return"] if top1 else None})
     con.close()
     perf=[h for h in reversed(hist) if h["avg_return"] is not None]
     cum=1.0
     for h in perf:
         cum*=1+h["avg_return"]; h["cumulative_return"]=cum-1
-    return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf,"heatmap":heatmap}
+    top1_rows=[h for h in reversed(hist) if h["top1_return"] is not None]
+    top1_value=100000.0
+    top1_curve=[]
+    top1_wins=0
+    for h in top1_rows:
+        top1_value*=1+h["top1_return"]
+        if h["top1_return"]>0: top1_wins+=1
+        top1_curve.append({"date":h["date"],"symbol":h["top1_symbol"],"return":h["top1_return"],"value":top1_value})
+    top1_portfolio={
+        "initial_value":100000.0,
+        "current_value":top1_value,
+        "total_return":top1_value/100000.0-1,
+        "trades":len(top1_rows),
+        "wins":top1_wins,
+        "win_rate":(top1_wins/len(top1_rows)) if top1_rows else None,
+        "last_symbol":top1_rows[-1]["top1_symbol"] if top1_rows else None,
+        "last_return":top1_rows[-1]["top1_return"] if top1_rows else None,
+        "curve":top1_curve,
+        "method":"close_to_next_close_compounded",
+        "costs_included":False
+    }
+    return {"ok":True,"status":"ready","scan":dict(scan),"picks":picks,"history":hist,"equity_curve":perf,
+            "top1_portfolio":top1_portfolio,"heatmap":heatmap}
 
 
 
