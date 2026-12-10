@@ -21,6 +21,13 @@
 <section class="panel pad" style="margin-top:16px"><div class="kicker">DAILY SCORECARD</div><h2>Son TOP12 performansı</h2><div id="scorecard" class="scorecardGrid"></div></section>
 <section class="grid2"><div class="panel pad"><div class="kicker">TOP12 NEXT-DAY PERFORMANCE</div><h2>Ertesi gün ortalama performans</h2><div class="chartbox"><canvas id="dailyChart"></canvas></div></div>
 <div class="panel pad"><div class="kicker">VaST PORTFOLIO</div><h2>Kümülatif TOP12 eğrisi</h2><div class="chartbox"><canvas id="equityChart"></canvas></div></div></section>
+<section class="panel pad" style="margin-top:16px">
+ <div class="kicker">VaST #1 · 100.000 TL SANAL PORTFÖY</div>
+ <h2>Her gün 1. sıradaki hisseye tüm parayı yatırsaydık?</h2>
+ <div class="sub">Kapanıştan kapanışa bileşik hesap · her gün yalnızca VaST #1 · komisyon, vergi ve slippage hariç.</div>
+ <div id="top1Stats" class="scorecardGrid"></div>
+ <div class="chartbox" style="margin-top:14px"><canvas id="top1Chart"></canvas></div>
+</section>
 <section class="panel pad archive"><div class="kicker">BIST100 AI HEATMAP</div><h2>100 hissenin VaST görünümü</h2><div class="sub">Yeşil tonlar daha yüksek, kırmızı tonlar daha düşük VaST skorunu gösterir.</div><div id="heatmap" class="heatmapGrid"></div></section>
 <section class="panel pad archive"><div class="kicker">FOREIGN FLOW</div><h2>Yabancı yatırımcı takibi</h2>
 <div id="foreignCards" class="scorecardGrid"><div class="scoreCard"><span>Durum</span><b>Yükleniyor…</b></div></div>
@@ -40,14 +47,14 @@
  </div>
 </aside>
 <script>
-let dailyChart,equityChart;const pct=x=>x==null?'-':(x*100).toFixed(2)+'%';
+let dailyChart,equityChart,top1Chart;const pct=x=>x==null?'-':(x*100).toFixed(2)+'%';const tl=x=>x==null?'-':Number(x).toLocaleString('tr-TR',{style:'currency',currency:'TRY',maximumFractionDigits:0});
 function cls(x){return x==null?'':x>=0?'pos':'neg'}
 function makeCharts(x){
- const h=(x.history||[]).filter(v=>v.avg_return!=null).slice().reverse(), eq=x.equity_curve||[];
- const dailyBox=document.getElementById('dailyChart').parentElement, equityBox=document.getElementById('equityChart').parentElement;
- if(dailyChart){dailyChart.destroy();dailyChart=null} if(equityChart){equityChart.destroy();equityChart=null}
- const oldDaily=dailyBox.querySelector('.emptyChart'),oldEq=equityBox.querySelector('.emptyChart'); if(oldDaily)oldDaily.remove();if(oldEq)oldEq.remove();
- document.getElementById('dailyChart').style.display=h.length?'block':'none'; document.getElementById('equityChart').style.display=eq.length?'block':'none';
+ const h=(x.history||[]).filter(v=>v.avg_return!=null).slice().reverse(), eq=x.equity_curve||[], t1=(x.top1_portfolio||{}).curve||[];
+ const dailyBox=document.getElementById('dailyChart').parentElement, equityBox=document.getElementById('equityChart').parentElement, top1Box=document.getElementById('top1Chart').parentElement;
+ if(dailyChart){dailyChart.destroy();dailyChart=null} if(equityChart){equityChart.destroy();equityChart=null} if(top1Chart){top1Chart.destroy();top1Chart=null}
+ const oldDaily=dailyBox.querySelector('.emptyChart'),oldEq=equityBox.querySelector('.emptyChart'),oldT1=top1Box.querySelector('.emptyChart'); if(oldDaily)oldDaily.remove();if(oldEq)oldEq.remove();if(oldT1)oldT1.remove();
+ document.getElementById('dailyChart').style.display=h.length?'block':'none'; document.getElementById('equityChart').style.display=eq.length?'block':'none';document.getElementById('top1Chart').style.display=t1.length?'block':'none';
  if(!h.length){dailyBox.insertAdjacentHTML('beforeend','<div class="emptyChart">İlk performans verisi bir sonraki işlem günü kapanışından sonra oluşacak.</div>')}
  else{
   const labels=h.map(v=>v.date.slice(5)), vals=h.map(v=>v.avg_return*100);
@@ -56,6 +63,10 @@ function makeCharts(x){
  if(!eq.length){equityBox.insertAdjacentHTML('beforeend','<div class="emptyChart">VaST portföy eğrisi ilk gerçekleşmiş TOP12 sonucu ile başlayacak.</div>')}
  else{
   equityChart=new Chart(document.getElementById('equityChart'),{type:'line',data:{labels:eq.map(v=>v.date.slice(5)),datasets:[{label:'VaST',data:eq.map(v=>v.cumulative_return*100),tension:.28,fill:true}]},options:{maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{color:'#8192a8'},grid:{display:false}},y:{ticks:{color:'#8192a8',callback:v=>v+'%'},grid:{color:'#172536'}}}}});
+ }
+ if(!t1.length){top1Box.insertAdjacentHTML('beforeend','<div class="emptyChart">İlk #1 seçimin ertesi gün sonucu oluştuğunda 100.000 TL portföy burada başlayacak.</div>')}
+ else{
+  top1Chart=new Chart(document.getElementById('top1Chart'),{type:'line',data:{labels:t1.map(v=>v.date.slice(5)),datasets:[{label:'100.000 TL → VaST #1',data:t1.map(v=>v.value),tension:.28,fill:true}]},options:{maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>tl(c.raw)}}},scales:{x:{ticks:{color:'#8192a8'},grid:{display:false}},y:{ticks:{color:'#8192a8',callback:v=>Number(v).toLocaleString('tr-TR')+' TL'},grid:{color:'#172536'}}}}});
  }
 }
 function render(x){
@@ -73,6 +84,15 @@ function render(x){
  p.map(r=>'<tr class="clickable" onclick="openStock(\''+r.symbol+'\')"><td><span class="rank">'+r.rank+'</span></td><td class="ticker">'+r.symbol+'</td><td class="priceCell">₺'+Number(r.close).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})+'</td><td><span class="score">'+r.score.toFixed(1)+'</span><div class="bar"><i style="width:'+Math.min(100,r.score)+'%"></i></div></td><td class="prob">'+pct(r.probability)+'</td><td>'+pct(r.probability_3d)+'</td><td>'+pct(r.probability_5d)+'</td><td>'+r.rsi.toFixed(1)+'</td><td class="'+cls(r.rel20)+'">'+pct(r.rel20)+'</td><td class="momentumCell"><div class="momentumTrack"><div class="momentumFill" style="width:'+Math.max(4,Math.min(100,50+r.rel20*180))+'%"></div></div></td><td class="'+cls(r.next_return)+'">'+(r.settled?pct(r.next_return):'Bekliyor')+'</td></tr>').join('')+'</tbody></table></div>';
  archive.innerHTML=h.map(v=>'<div style="display:grid;grid-template-columns:130px 1fr 120px 120px;gap:12px;padding:10px 0;border-bottom:1px solid #1a293b"><b>'+v.date+'</b><span class="sub">TOP12 kapanış sonrası seçim</span><span class="'+cls(v.avg_return)+'">'+(v.avg_return==null?'Bekliyor':pct(v.avg_return))+'</span><span>'+(v.hit_rate==null?'-':pct(v.hit_rate))+' hit</span></div>').join('');
  const lastSettled=h.find(v=>v.count>0);
+ const t1=x.top1_portfolio||{};
+ top1Stats.innerHTML=[
+   ['Başlangıç','100.000 TL'],
+   ['Bugünkü değer',tl(t1.current_value)],
+   ['Toplam getiri',pct(t1.total_return)],
+   ['İşlem / başarı',(t1.trades||0)+' işlem · '+(t1.win_rate==null?'-':pct(t1.win_rate))],
+   ['Son #1',t1.last_symbol||'Bekleniyor'],
+   ['Son #1 getirisi',pct(t1.last_return)]
+ ].map(v=>'<div class="scoreCard"><span>'+v[0]+'</span><b>'+v[1]+'</b></div>').join('');
  scorecard.innerHTML=lastSettled?[
    ['Hit rate',pct(lastSettled.hit_rate)],
    ['TOP12 ortalama',pct(lastSettled.avg_return)],
