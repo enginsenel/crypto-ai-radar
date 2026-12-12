@@ -9,6 +9,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import balanced_accuracy_score, brier_score_loss, roc_auc_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+from threadpoolctl import threadpool_limits
 
 
 HORIZONS = (1, 3, 5)
@@ -78,11 +79,18 @@ def fit_models(rows, columns, target):
         random_state=42, n_jobs=2, verbosity=-1,
     )
     baseline = make_pipeline(StandardScaler(), LogisticRegression(max_iter=300))
-    return tree.fit(rows[columns], labels), baseline.fit(rows[columns], labels)
+    features = rows[columns]
+    tree.fit(features, labels)
+    with threadpool_limits(limits=2, user_api="blas"):
+        baseline.fit(features, labels)
+    return tree, baseline
 
 
 def probabilities(models, x, baseline_weight):
-    tree, baseline = (model.predict_proba(x)[:, 1] for model in models)
+    tree_model, baseline_model = models
+    tree = tree_model.predict_proba(x)[:, 1]
+    with threadpool_limits(limits=2, user_api="blas"):
+        baseline = baseline_model.predict_proba(x)[:, 1]
     return tree * (1 - baseline_weight) + baseline * baseline_weight, tree, baseline
 
 
