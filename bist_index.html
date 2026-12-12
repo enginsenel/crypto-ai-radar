@@ -11,7 +11,7 @@
 .drawerBackdrop{position:fixed;inset:0;background:#0008;opacity:0;pointer-events:none;transition:.25s;z-index:20}.drawerBackdrop.open{opacity:1;pointer-events:auto}.drawer{position:fixed;top:0;right:0;width:min(720px,96vw);height:100vh;background:#08131f;border-left:1px solid #29415a;box-shadow:-28px 0 70px #0008;transform:translateX(102%);transition:.3s ease;z-index:21;overflow:auto}.drawer.open{transform:translateX(0)}.drawerHead{position:sticky;top:0;z-index:5;background:#08131fee;backdrop-filter:blur(10px);display:flex;align-items:center;gap:12px;padding:18px;border-bottom:1px solid var(--line)}.drawerTitle{font-size:25px;font-weight:950}.closeBtn{margin-left:auto;background:#102133;color:#dcecff;border:1px solid #29415a;border-radius:10px;padding:8px 12px;cursor:pointer}.drawerBody{padding:18px}.detailStats{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin-bottom:14px}.detailStat{background:#0d1b29;border:1px solid #20364d;border-radius:12px;padding:11px}.detailStat span{display:block;color:var(--muted);font-size:10px;text-transform:uppercase}.detailStat b{font-size:18px}.detailChart{height:320px;border:1px solid #1c3044;border-radius:14px;overflow:hidden;background:#07111b}.rsiBox{height:160px;margin-top:12px;border:1px solid #1c3044;border-radius:14px;padding:8px;background:#07111b}.why{margin-top:16px}.reason{display:flex;gap:9px;padding:10px 0;border-bottom:1px solid #17283a}.reason:before{content:"◆";color:var(--cyan)}.components{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:14px}.component{background:#0d1b29;border:1px solid #20364d;border-radius:12px;padding:11px}.component span{display:block;color:var(--muted);font-size:11px}.clickable{cursor:pointer}
 @media(max-width:950px){.hero,.grid2{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.heroPicks{grid-template-columns:1fr}.detailStats{grid-template-columns:1fr 1fr}.components{grid-template-columns:1fr}.scorecardGrid{grid-template-columns:1fr 1fr}.heatmapGrid{grid-template-columns:repeat(4,1fr)}.app{padding:12px}.table{font-size:12px}.headline{font-size:27px}}
 </style></head><body><main class="app">
-<header class="top"><div class="brand">BIST <span>VaST RADAR</span></div><div class="date" id="date">Model hazırlanıyor...</div></header>
+<header class="top" style="flex-wrap:wrap;gap:10px"><div class="brand">BIST <span>VaST RADAR</span></div><div class="date" id="date">Model hazırlanıyor...</div><a class="pill" style="color:var(--cyan)" href="#portfolio">Sanal portföy</a></header>
 <section class="hero"><div class="panel pad"><div class="kicker">AI DAILY RANKING</div><h1 class="headline">Yarının TOP 12 hissesi</h1><div class="sub">Likidite filtresi uygulanmış BIST evreni · kapanış sonrası güncellenir · ertesi gün performansı otomatik ölçülür.</div>
 <div class="stats"><div class="stat"><label>Tarama evreni</label><strong id="universe">-</strong></div><div class="stat"><label>Model AUC</label><strong id="auc">-</strong></div><div class="stat"><label>Balanced accuracy</label><strong id="bal">-</strong></div><div class="stat"><label>Son TOP12 hit rate</label><strong id="hit">-</strong></div></div>
 <div id="heroPicks" class="heroPicks"></div><div class="top12" id="tableWrap"><div class="loading">Veri ve model hazırlanıyor…</div></div></div>
@@ -41,6 +41,30 @@
   <div id="backtestHealth" class="tableWrapScroll"></div>
   <p class="sub" id="backtestWeights"></p>
  </div>
+</section>
+<section class="panel pad archive" id="portfolio">
+ <h2>Sanal portföy ve düşüş freni</h2>
+ <p class="sub">Aynı hisseleri alıp tutan bir portföyü, BIST100 rejimine göre pozisyon azaltan VaST portföyüyle karşılaştır. Ağırlıklar yalnızca bu tarayıcıda saklanır.</p>
+ <form id="portfolioForm" style="display:grid;gap:12px;max-width:600px">
+  <label for="portfolioHoldings">BIST hisseleri ve ağırlıkları (%)</label>
+  <textarea id="portfolioHoldings" required maxlength="1800" rows="4" class="closeBtn" style="margin:0;cursor:text" placeholder="AKBNK 25&#10;THYAO 25" aria-describedby="portfolioHoldingsHelp"></textarea>
+  <small class="sub" id="portfolioHoldingsHelp">Her satıra bir hisse kodu ve yüzde gir. Toplam %100’ün altındaysa kalan pay nakitte kalır.</small>
+  <div style="display:flex;gap:14px;flex-wrap:wrap">
+   <label for="portfolioSessions">Test dönemi <select id="portfolioSessions" class="closeBtn"><option value="20">20 seans</option><option value="60" selected>60 seans</option><option value="120">120 seans</option><option value="252">252 seans</option></select></label>
+   <label for="portfolioLimit">Zirveden düşüş eşiği (%) <input id="portfolioLimit" class="closeBtn" style="max-width:70px;cursor:text" type="number" min="1" max="50" step="0.1" value="5" required></label>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="closeBtn" style="margin:0;border-color:var(--cyan);color:var(--cyan)" id="portfolioRun" type="submit">Karşılaştır</button><button class="closeBtn" style="margin:0" id="portfolioClear" type="button">Girdileri temizle</button></div>
+ </form>
+ <p class="sub" id="portfolioStatus" role="status" aria-live="polite"></p>
+ <div id="portfolioResult" hidden>
+  <div id="portfolioChartBox" class="chartbox" hidden><canvas id="portfolioChart" role="img" aria-label="İki sanal portföyün getiri eğrileri"></canvas></div>
+  <div class="tableWrapScroll"><table class="table" style="min-width:760px"><thead><tr><th scope="col">Portföy</th><th scope="col">Net getiri</th><th scope="col">Maks. düşüş</th><th scope="col">En kötü gün</th><th scope="col">Maliyet / başlangıç</th><th scope="col">Son nakit payı</th></tr></thead><tbody id="portfolioComparison"></tbody></table></div>
+  <p id="portfolioStop" class="sub"></p>
+ </div>
+ <details class="sub" style="margin-top:12px"><summary>Simülasyon kuralları</summary>
+  <p>Al ve tut ilk açılışta hedef ağırlıkları kurar. VaST ilk açılışta ve rejim değiştiğinde hisse hedeflerini boğada %100, nötrde %75, ayıda %50 oranında uygular. Rejim bir önceki BIST100 kapanışından alınır. Kapanışta düşüş eşiğine ulaşılırsa VaST bir sonraki açılışta nakde geçer ve dönem sonuna kadar yeni pozisyon açmaz. Açılışa kadar kayıp eşikten daha büyük olabilir.</p>
+  <p>Her alış ve satışa komisyon ve fiyat kayması eklenir. Nakit getirisi sıfır varsayılır. Dönem sonundaki açık hisseler kapanış fiyatından değerlenir. İşlem yapılabilen ortak ve kesintisiz fiyat geçmişi kullanılır.</p>
+ </details>
 </section>
 <section class="panel pad archive"><div class="kicker">BIST100 AI HEATMAP</div><h2>100 hissenin VaST görünümü</h2><div class="sub">Yeşil tonlar daha yüksek, kırmızı tonlar daha düşük VaST skorunu gösterir.</div><div id="heatmap" class="heatmapGrid"></div></section>
 <section class="panel pad archive"><div class="kicker">FOREIGN FLOW</div><h2>Yabancı yatırımcı takibi</h2>
@@ -280,4 +304,4 @@ async function loadForeign(){
 }
 
 async function load(){try{const r=await fetch('/api/dashboard');const x=await r.json();render(x)}catch(e){date.textContent='Bağlantı hatası';setTimeout(load,5000)}}load();loadForeign();setInterval(load,60000);setInterval(loadForeign,21600000);
-</script></body></html>
+</script><script defer src="/portfolio.js"></script></body></html>

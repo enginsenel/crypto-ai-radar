@@ -41,6 +41,25 @@ def regime(momentum):
     return "NEUTRAL"
 
 
+def portfolio_market_data(stocks, bench, rules=PaperRules()):
+    # Publish market bars only. Portfolio weights and simulations stay in the browser.
+    benchmark = bench.tail(253)
+    dates = benchmark.date.tolist()
+    series = {}
+    for symbol, stock in sorted(stocks.items()):
+        bars = stock.set_index("date").reindex(dates)[["open", "close", "volume"]]
+        series[symbol] = [
+            [float(open_), float(close)] if volume > 0 and 0 < open_ < np.inf and 0 < close < np.inf else None
+            for open_, close, volume in bars.itertuples(index=False, name=None)
+        ]
+    return {
+        "dates": dates,
+        "regimes": [regime(value) if pd.notna(value) else None for value in bench.close.pct_change(20).tail(len(dates))],
+        "prices": series,
+        "rules": asdict(rules),
+    }
+
+
 def model_panel(data, bench, features):
     calendar = pd.Index(bench.date)
     frames = []

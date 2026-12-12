@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from lightgbm import LGBMClassifier
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
-from bist_vast import evaluate, fit_rankers, model_panel, rank, regime
+from bist_vast import evaluate, fit_rankers, model_panel, portfolio_market_data, rank, regime
 
 ROOT=Path(__file__).resolve().parent
 DB_PATH=Path(os.getenv("BIST_DB_PATH","/data/bist_vast.db"))
@@ -67,6 +67,8 @@ def db():
       close REAL, day_return REAL, rel20 REAL, volume_z REAL, rsi REAL,
       PRIMARY KEY(scan_date,symbol))""")
     con.execute("""CREATE TABLE IF NOT EXISTS vast2_backtest (
+      id INTEGER PRIMARY KEY CHECK(id=1), signal_date TEXT NOT NULL, payload TEXT NOT NULL)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS vast_portfolio_market (
       id INTEGER PRIMARY KEY CHECK(id=1), signal_date TEXT NOT NULL, payload TEXT NOT NULL)""")
     pick_columns={row["name"] for row in con.execute("PRAGMA table_info(picks)")}
     for col in ("probability_3d","probability_5d"):
@@ -190,7 +192,7 @@ def train_and_rank():
           "xu100_return20":bret20,"xu100_last":blast,"xu100_return1":bret1,
           "xu100_up_probability":idx_prob,"xu100_model_balanced_accuracy":idx_bal}
     context=(panel,columns,bench,rankers)
-    return top12,all_scores,meta,context
+    return top12,all_scores,meta,context,portfolio_market_data(data,bench)
 
 
 def update_backtest(scan_date, context, force):
@@ -233,6 +235,14 @@ def backtest_payload():
     return {"status":status,"refreshing":SCAN_RUNNING,"report":report}
 
 
+def portfolio_market_payload():
+    with closing(db()) as con:
+        row=con.execute("SELECT payload FROM vast_portfolio_market WHERE id=1").fetchone()
+    if row is None:
+        return {"status":"unavailable" if BACKTEST_ERROR and not SCAN_RUNNING else "warming"}
+    return {"status":"ready","market":json.loads(row["payload"])}
+
+
 def settle_previous(latest_date):
     con=db(); rows=con.execute("SELECT * FROM picks WHERE settled=0 AND scan_date<?",(latest_date,)).fetchall()
     bysym={}
@@ -255,8 +265,9 @@ def run_scan(force=False):
         if SCAN_RUNNING: return
         SCAN_RUNNING=True
     try:
-        picks,all_scores,meta,context=train_and_rank()
+        picks,all_scores,meta,context,market=train_and_rank()
         scan_date=str(picks.date.iloc[0])
+        market=json.dumps(market,allow_nan=False,separators=(",",":"))
         settle_previous(scan_date)
         con=db()
         if force: con.execute("DELETE FROM picks WHERE scan_date=?",(scan_date,))
@@ -278,6 +289,7 @@ def run_scan(force=False):
                      VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                     (scan_date,int(time.time()),None,None,meta["universe_count"],meta["market_regime"],meta["xu100_return20"],
                      meta["xu100_last"],meta["xu100_return1"],meta["xu100_up_probability"],meta["xu100_model_balanced_accuracy"]))
+        con.execute("INSERT OR REPLACE INTO vast_portfolio_market VALUES(1,?,?)",(scan_date,market))
         con.commit(); con.close(); LAST_SCAN=scan_date
         print("VAST_SCAN_READY",scan_date,meta,flush=True)
         update_backtest(scan_date,context,force)
@@ -446,6 +458,12 @@ def dashboard(): return dashboard_payload()
 
 @app.get("/api/backtest")
 def backtest(): return backtest_payload()
+
+@app.get("/api/portfolio-market")
+def portfolio_market(): return portfolio_market_payload()
+
+@app.get("/portfolio.js",include_in_schema=False)
+def portfolio_script(): return FileResponse(ROOT/"bist_portfolio.js",media_type="text/javascript")
 
 @app.post("/api/scan")
 def rescan():

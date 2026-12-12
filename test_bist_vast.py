@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 import bist_app
-from bist_vast import PaperRisk, PaperRules, evaluate, metrics, model_panel, simulate, training_rows
+from bist_vast import PaperRisk, PaperRules, evaluate, metrics, model_panel, portfolio_market_data, simulate, training_rows
 
 
 def market_data(seed=19, sessions=230):
@@ -28,6 +28,17 @@ def market_data(seed=19, sessions=230):
 
 
 class WalkForwardTests(unittest.TestCase):
+    def test_portfolio_feed_aligns_bars_and_excludes_untradable_sessions(self):
+        bench, stocks = market_data(sessions=260)
+        stock = stocks["S00"].drop(index=256).copy()
+        stock.loc[257, "volume"] = 0
+        market = portfolio_market_data({"S00": stock}, bench)
+        self.assertEqual(len(market["dates"]), 253)
+        self.assertEqual(len(market["regimes"]), 253)
+        self.assertEqual(market["prices"]["S00"][-4:-2], [None, None])
+        self.assertEqual(market["prices"]["S00"][-1], stock.iloc[-1][["open", "close"]].tolist())
+        json.dumps(market, allow_nan=False)
+
     def test_labels_mature_on_benchmark_calendar(self):
         bench, stocks = market_data()
         stocks["S00"] = stocks["S00"].drop(index=202)
