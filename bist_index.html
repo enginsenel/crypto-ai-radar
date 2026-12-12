@@ -22,12 +22,25 @@
 <section class="grid2"><div class="panel pad"><div class="kicker">TOP12 NEXT-DAY PERFORMANCE</div><h2>Ertesi gün ortalama performans</h2><div class="chartbox"><canvas id="dailyChart"></canvas></div></div>
 <div class="panel pad"><div class="kicker">VaST PORTFOLIO</div><h2>Kümülatif TOP12 eğrisi</h2><div class="chartbox"><canvas id="equityChart"></canvas></div></div></section>
 <section class="panel pad" style="margin-top:16px"><div class="kicker">#1 STRATEJİ · 100.000 TL</div><h2>Her gün 1. sıradaki hisseye yatırım</h2><div class="sub">Kapanışta 1. sıradaki hisse alınmış, bir sonraki işlem günü kapanışında satılmış ve tüm bakiye yeniden 1. sıradaki hisseye aktarılmış varsayımı. İşlem maliyetleri hariçtir.</div><div id="top1Stats" class="scorecardGrid"></div><div class="chartbox" style="margin-top:14px"><canvas id="top1Chart"></canvas></div></section>
-<section class="panel pad" style="margin-top:16px">
- <div class="kicker">VaST #1 · 100.000 TL SANAL PORTFÖY</div>
- <h2>Her gün 1. sıradaki hisseye tüm parayı yatırsaydık?</h2>
- <div class="sub">Kapanıştan kapanışa bileşik hesap · her gün yalnızca VaST #1 · komisyon, vergi ve slippage hariç.</div>
- <div id="top1Stats" class="scorecardGrid"></div>
- <div class="chartbox" style="margin-top:14px"><canvas id="top1Chart"></canvas></div>
+<section class="panel pad archive" id="vast2">
+ <h2>VaST 2.0 Walk-forward backtest</h2>
+ <p class="sub" id="backtestStatus" role="status">Backtest yükleniyor…</p>
+ <div id="backtestContent" hidden>
+  <p class="sub" id="backtestMethod"></p>
+  <div class="chartbox" id="backtestChartBox"><canvas id="backtestChart" role="img" aria-label="TOP1, TOP3, TOP5, TOP12 ve BIST100 kümülatif getiri karşılaştırması"></canvas></div>
+  <div id="backtestMetrics" class="tableWrapScroll"></div>
+  <h3>Rejim bazlı performans</h3>
+  <label for="backtestRegime">BIST100 rejimi</label>
+  <select class="closeBtn" id="backtestRegime"><option value="BULLISH">Boğa</option><option value="NEUTRAL">Nötr</option><option value="BEARISH">Ayı</option></select>
+  <div id="backtestRegimeMetrics" class="tableWrapScroll" style="margin-top:9px"></div>
+  <h3>Risk motoru</h3>
+  <p class="sub" id="backtestRules"></p>
+  <div id="backtestRisk" class="tableWrapScroll"></div>
+  <h3>Model Health</h3>
+  <p class="sub" id="backtestCoverage"></p>
+  <div id="backtestHealth" class="tableWrapScroll"></div>
+  <p class="sub" id="backtestWeights"></p>
+ </div>
 </section>
 <section class="panel pad archive"><div class="kicker">BIST100 AI HEATMAP</div><h2>100 hissenin VaST görünümü</h2><div class="sub">Yeşil tonlar daha yüksek, kırmızı tonlar daha düşük VaST skorunu gösterir.</div><div id="heatmap" class="heatmapGrid"></div></section>
 <section class="panel pad archive"><div class="kicker">FOREIGN FLOW</div><h2>Yabancı yatırımcı takibi</h2>
@@ -50,10 +63,109 @@
 <script>
 let dailyChart,equityChart,top1Chart;const pct=x=>x==null?'-':(x*100).toFixed(2)+'%';const tl=x=>x==null?'-':Number(x).toLocaleString('tr-TR',{style:'currency',currency:'TRY',maximumFractionDigits:0});
 function cls(x){return x==null?'':x>=0?'pos':'neg'}
+let backtestChart, renderedReport, backtestLoading=false;
+const number=x=>x==null?'—':Number(x).toLocaleString('tr-TR',{maximumFractionDigits:3});
+const backtestNames=['TOP1','TOP3','TOP5','TOP12','BIST100'];
+const backtestElement=id=>document.getElementById(id);
+const performanceCells=m=>[pct(m.return),pct(m.max_drawdown),number(m.sharpe),number(m.sortino),number(m.profit_factor)];
+const performanceColumns=['Getiri','Maks. düşüş','Sharpe','Sortino','Profit factor'];
+function backtestTable(id,headers,rows){
+ const table=document.createElement('table');
+ table.className='table';
+ table.style.minWidth='610px';
+ const header=table.createTHead().insertRow();
+ for(const title of headers){
+  const cell=document.createElement('th');cell.scope='col';cell.textContent=title;header.append(cell);
+ }
+ const body=table.createTBody();
+ for(const row of rows){
+  const tr=body.insertRow();
+  for(const value of row)tr.insertCell().textContent=value;
+ }
+ backtestElement(id).replaceChildren(table);
+}
+function renderRegime(){
+ const key=backtestElement('backtestRegime').value;
+ backtestTable('backtestRegimeMetrics',['Strateji','Seans',...performanceColumns],backtestNames.map(name=>{
+  const m=renderedReport.strategies[name].regimes[key];
+  return [name,number(m.sessions),...performanceCells(m)];
+ }));
+}
+function renderBacktest(report){
+ renderedReport=report;
+ const rules=report.rules;
+ backtestElement('backtestMethod').textContent=
+  'Kapanışta sinyal, ertesi seans açılışta alım ve kapanışta satış. Her yönde '+rules.commission_bps+
+  ' bp komisyon ve '+rules.slippage_bps+' bp slippage. BIST100 aynı seanslarda açılıştan kapanışa brüt karşılaştırmadır. '+
+  'Profit factor pozitif ve negatif günlük net getirilerin toplamlarından hesaplanır.';
+ backtestTable('backtestMetrics',['Strateji',...performanceColumns,'BIST100 farkı (yp)'],backtestNames.map(name=>{
+  const m=report.strategies[name];
+  return [name,...performanceCells(m),number(m.excess_return*100)];
+ }));
+ renderRegime();
+ backtestElement('backtestRules').textContent=
+  'Tek hisse sınırı '+pct(rules.max_position)+'. Boğa, nötr ve ayı rejimlerinde hedef toplam pozisyon %100, '+
+  pct(rules.neutral_exposure)+' ve '+pct(rules.bearish_exposure)+'. Günlük kayıp '+pct(rules.daily_loss_limit)+
+  ' veya zirveden düşüş '+pct(rules.drawdown_limit)+' eşiğine ulaşırsa sonraki '+rules.pause_sessions+
+  ' seans işlem açılmaz. Verisi eksik seçimlerin payı nakitte kalır.';
+ backtestTable('backtestRisk',['Strateji','Ort. pozisyon','Ort. günlük maliyet','Duruş sayısı','Duruş seansı','Dolmayan seçim'],backtestNames.slice(0,4).map(name=>{
+  const r=report.strategies[name].risk;
+  return [name,pct(r.average_exposure),pct(r.average_daily_cost),number(r.stop_triggers),number(r.paused_sessions),number(r.missing_slots)];
+ }));
+ const health=report.model_health;
+ const healthRows=[...Object.entries(health.out_of_sample),['VaST · Son 21 seans',health.recent]];
+ backtestElement('backtestCoverage').textContent=
+  'Örneklem dışı 1 günlük tahminler · '+report.folds.length+' pencere · '+report.refit_sessions+
+  ' seansta bir backtest eğitimi · '+report.training_lookback+' seanslık azami eğitim geçmişi. Günlük tarama modeli her taramada yeniden eğitilir. Sabit hisse listesi kullanılır. '+
+  'Geçmişte '+report.history_symbols+', son taramada '+report.latest_symbols+' / '+report.eligible_symbols+' hisse için geçerli veri bulundu.';
+ backtestTable('backtestHealth',['Model','Tahmin sayısı','AUC','Dengeli doğruluk','Brier ↓'],healthRows.map(([name,m])=>
+  [name,number(m.samples),number(m.auc),pct(m.balanced_accuracy),number(m.brier)]));
+ const weights=Object.entries(health.active_baseline_weights).map(([h,w])=>h+'G '+pct(w)).join(' · ');
+ backtestElement('backtestWeights').textContent='Son taramada lojistik regresyon ağırlığı · '+weights+
+  '. Ağırlık yalnızca eğitim dönemindeki doğrulamada Brier skorunu iyileştirdiğinde kullanılır.';
+ if(backtestChart)backtestChart.destroy();
+ if(typeof Chart==='undefined'){
+  backtestElement('backtestChartBox').hidden=true;
+  return;
+ }
+ const colors=['#36dbf5','#8f9dff','#36e5a1','#ffc857','#c3cad2'];
+ backtestChart=new Chart(backtestElement('backtestChart'),{
+  type:'line',data:{labels:report.curve.map(row=>row.date),datasets:backtestNames.map((name,i)=>({
+   label:name,data:report.curve.map(row=>(row[name]-1)*100),borderColor:colors[i],backgroundColor:colors[i],
+   borderDash:name==='BIST100'?[5,4]:[],pointRadius:0,borderWidth:2,
+  }))},options:{maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
+   plugins:{legend:{labels:{color:'#c3cad2'}},tooltip:{callbacks:{label:c=>c.dataset.label+' '+pct(c.raw/100)}}},
+   scales:{x:{ticks:{maxTicksLimit:8,color:'#8192a8'},grid:{display:false}},
+    y:{ticks:{color:'#8192a8',callback:v=>v+'%'},grid:{color:'#172536'}}}},
+ });
+}
+async function loadBacktest(){
+ if(backtestLoading)return;
+ backtestLoading=true;
+ const status=backtestElement('backtestStatus');
+ try{
+  const response=await fetch('/api/backtest',{cache:'no-store'});
+  if(!response.ok)throw new Error('Backtest API');
+  const {status:state,report,refreshing}=await response.json();
+  if(!report){
+   status.textContent=state==='unavailable'&&!refreshing?'Backtest verisi hazırlanamadı.':'İlk walk-forward backtest hazırlanıyor…';
+   return;
+  }
+  const age=state==='stale'?(refreshing?' · Yeni sonuç hazırlanıyor.':' · Son kaydedilen sonuç.'):(refreshing?' · Güncelleniyor…':'');
+  status.textContent=report.start+' – '+report.end+' · '+report.sessions+' test seansı'+age;
+  backtestElement('backtestContent').hidden=false;
+  const changed=JSON.stringify(report)!==JSON.stringify(renderedReport);
+  if(changed)renderBacktest(report);
+ }catch{
+  status.textContent='Backtest bağlantısı kurulamadı.';
+ }finally{backtestLoading=false}
+}
+backtestElement('backtestRegime').addEventListener('change',renderRegime);
+loadBacktest();setInterval(loadBacktest,30000);
 function makeCharts(x){
  const h=(x.history||[]).filter(v=>v.avg_return!=null).slice().reverse(), eq=x.equity_curve||[], t1=(x.top1_portfolio||{}).curve||[];
  const dailyBox=document.getElementById('dailyChart').parentElement, equityBox=document.getElementById('equityChart').parentElement, top1Box=document.getElementById('top1Chart').parentElement;
- if(dailyChart){dailyChart.destroy();dailyChart=null} if(equityChart){equityChart.destroy();equityChart=null} if(top1Chart){top1Chart.destroy();top1Chart=null} if(top1Chart){top1Chart.destroy();top1Chart=null}
+ if(dailyChart){dailyChart.destroy();dailyChart=null} if(equityChart){equityChart.destroy();equityChart=null} if(top1Chart){top1Chart.destroy();top1Chart=null}
  const oldDaily=dailyBox.querySelector('.emptyChart'),oldEq=equityBox.querySelector('.emptyChart'),oldT1=top1Box.querySelector('.emptyChart'); if(oldDaily)oldDaily.remove();if(oldEq)oldEq.remove();if(oldT1)oldT1.remove();
  document.getElementById('dailyChart').style.display=h.length?'block':'none'; document.getElementById('equityChart').style.display=eq.length?'block':'none';document.getElementById('top1Chart').style.display=t1.length?'block':'none';
  if(!h.length){dailyBox.insertAdjacentHTML('beforeend','<div class="emptyChart">İlk performans verisi bir sonraki işlem günü kapanışından sonra oluşacak.</div>')}
@@ -100,14 +212,6 @@ function render(x){
    ['En iyi hisse',(lastSettled.best_symbol?lastSettled.best_symbol+' · ':'')+pct(lastSettled.best_return)],
    ['En kötü hisse',(lastSettled.worst_symbol?lastSettled.worst_symbol+' · ':'')+pct(lastSettled.worst_return)]
  ].map(v=>'<div class="scoreCard"><span>'+v[0]+'</span><b>'+v[1]+'</b></div>').join(''):'<div class="scoreCard"><span>Durum</span><b>İlk sonuç bekleniyor</b></div>';
- const t=x.top1_portfolio||{};
- top1Stats.innerHTML=[
-   ['Başlangıç','₺'+Number(t.initial_value||100000).toLocaleString('tr-TR',{maximumFractionDigits:0})],
-   ['Güncel değer','₺'+Number(t.current_value||100000).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})],
-   ['Toplam getiri',pct(t.total_return)],
-   ['İşlem / başarı',(t.trades||0)+' işlem · '+(t.win_rate==null?'-':pct(t.win_rate))]
- ].map(v=>'<div class="scoreCard"><span>'+v[0]+'</span><b>'+v[1]+'</b></div>').join('')+
- (t.last_symbol?'<div class="scoreCard"><span>Son #1 hisse</span><b>'+t.last_symbol+' · '+pct(t.last_return)+'</b></div>':'');
  const hm=x.heatmap||[];
  heatmap.innerHTML=hm.map(r=>{const sc=Math.max(0,Math.min(100,r.score));const bg=sc>=60?'rgba(50,230,161,'+(0.12+(sc-60)/80)+')':sc<=45?'rgba(255,99,125,'+(0.12+(45-sc)/70)+')':'rgba(255,200,87,.10)';const price='₺'+Number(r.close).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2});const day=pct(r.day_return);return '<div class="heatCell" style="background:'+bg+'" onclick="openStock(\''+r.symbol+'\')"><b>'+r.symbol+'</b><span class="heatPrice">'+price+'</span><span class="heatDay '+cls(r.day_return)+'">'+day+'</span><span>VaST '+r.score.toFixed(1)+'</span></div>'}).join('');
  makeCharts(x)

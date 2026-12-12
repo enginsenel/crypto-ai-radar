@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import math, sqlite3, threading, time, re, os
+import json, sqlite3, threading, time, re, os
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -14,11 +15,13 @@ from fastapi.responses import FileResponse
 from lightgbm import LGBMClassifier
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
+from bist_vast import evaluate, fit_rankers, model_panel, rank, regime
+
 ROOT=Path(__file__).resolve().parent
 DB_PATH=Path(os.getenv("BIST_DB_PATH","/data/bist_vast.db"))
 IST=ZoneInfo("Europe/Istanbul")
 YAHOO="https://query1.finance.yahoo.com/v8/finance/chart"
-app=FastAPI(title="BIST VaST RADAR",version="0.2.0")
+app=FastAPI(title="BIST VaST RADAR",version="2.0.0")
 
 # Liquid BIST universe for the MVP. We will sync exact quarterly BIST100 membership later.
 UNIVERSE=[
@@ -40,6 +43,7 @@ CACHE_TTL=60*30
 SCAN_LOCK=threading.Lock()
 SCAN_RUNNING=False
 LAST_SCAN=None
+BACKTEST_ERROR=None
 FOREIGN_CACHE={"data":None,"created_at":0}
 FOREIGN_TTL=6*60*60
 
@@ -62,9 +66,14 @@ def db():
       probability_1d REAL, probability_3d REAL, probability_5d REAL,
       close REAL, day_return REAL, rel20 REAL, volume_z REAL, rsi REAL,
       PRIMARY KEY(scan_date,symbol))""")
+    con.execute("""CREATE TABLE IF NOT EXISTS vast2_backtest (
+      id INTEGER PRIMARY KEY CHECK(id=1), signal_date TEXT NOT NULL, payload TEXT NOT NULL)""")
+    pick_columns={row["name"] for row in con.execute("PRAGMA table_info(picks)")}
     for col in ("probability_3d","probability_5d"):
-        try: con.execute(f"ALTER TABLE picks ADD COLUMN {col} REAL")
-        except Exception: pass
+        if col not in pick_columns:
+            try: con.execute(f"ALTER TABLE picks ADD COLUMN {col} REAL")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc): raise
     con.commit(); return con
 
 def fetch_daily(symbol,range_="2y"):
@@ -82,8 +91,11 @@ def fetch_daily(symbol,range_="2y"):
     for i,t in enumerate(ts):
         try:
             close=float((adj or q["close"])[i]); open_=float(q["open"][i]); high=float(q["high"][i]); low=float(q["low"][i]); vol=float(q["volume"][i] or 0)
-            if not all(np.isfinite([close,open_,high,low])): continue
-            rows.append({"time":int(t),"date":datetime.fromtimestamp(t,timezone.utc).date().isoformat(),
+            raw_close=float(q["close"][i])
+            if not all(np.isfinite([close,open_,high,low,raw_close])) or min(close,open_,high,low,raw_close)<=0: continue
+            factor=close/raw_close
+            open_,high,low=open_*factor,high*factor,low*factor
+            rows.append({"time":int(t),"date":datetime.fromtimestamp(t,IST).date().isoformat(),
                          "open":open_,"high":high,"low":low,"close":close,"volume":vol})
         except Exception: pass
     if not rows: raise RuntimeError("bos veri")
@@ -127,69 +139,44 @@ def load_universe():
             s=fut[f]
             try:
                 d=f.result()
-                if len(d)>=260: out[s]=d
+                if len(d)>=61: out[s]=d
             except Exception: pass
     return out
 
+def completed_benchmark(bench, now):
+    today=now.date().isoformat()
+    if now.hour*60+now.minute<18*60+15:
+        bench=bench[bench.date<today]
+    return bench.reset_index(drop=True)
+
+
 def train_and_rank():
-    bench=fetch_daily("XU100.IS")
+    bench=completed_benchmark(fetch_daily("XU100.IS"),datetime.now(IST))
+    if len(bench)<151:
+        raise RuntimeError("Yeterli BIST100 geçmişi alınamadı")
     data=load_universe()
-    frames=[]; latest=[]; fcols=None
-    for sym,df in data.items():
-        X=features(df,bench)
-        z=X.copy()
-        for h in (1,3,5):
-            y=df.close.shift(-h)/df.close-1
-            z[f"target_{h}d"]=(y>0).astype(int)
-        z["date"]=df.date; z["symbol"]=sym
-        z=z.dropna()
-        if len(z)<180: continue
-        fcols=list(X.columns)
-        frames.append(z.iloc[:-5].tail(360))
-        last=X.iloc[[-1]].copy()
-        if last.isna().any(axis=None): continue
-        last["symbol"]=sym; last["date"]=df.date.iloc[-1]; last["close"]=df.close.iloc[-1]
-        last["day_return"]=float(df.close.pct_change().iloc[-1])
-        last["rsi_raw"]=float(rsi(df.close,14).iloc[-1]); latest.append(last)
-    if not frames or not latest: raise RuntimeError("Yeterli BIST verisi alinamadi")
-
-    train=pd.concat(frames,ignore_index=True).dropna().sort_values("date").reset_index(drop=True)
-    cutoff=max(1000,int(len(train)*0.82))
-    tr=train.iloc[:cutoff]; va=train.iloc[cutoff:]
-    latest_df=pd.concat(latest,ignore_index=True)
-    metrics={}
-    for h in (1,3,5):
-        target=f"target_{h}d"
-        model=LGBMClassifier(n_estimators=320,learning_rate=.03,num_leaves=31,min_child_samples=55,
-            subsample=.85,subsample_freq=1,colsample_bytree=.82,reg_alpha=.15,reg_lambda=.5,
-            class_weight="balanced",random_state=42+h,n_jobs=2,verbosity=-1)
-        model.fit(tr[fcols],tr[target])
-        pv=model.predict_proba(va[fcols])[:,1]
-        bal=float(balanced_accuracy_score(va[target],(pv>=.5).astype(int)))
-        try: auc=float(roc_auc_score(va[target],pv))
-        except Exception: auc=None
-        metrics[h]={"balanced_accuracy":bal,"auc":auc}
-        model.fit(train[fcols],train[target])
-        latest_df[f"probability_{h}d"]=model.predict_proba(latest_df[fcols])[:,1]
-
-    rel=latest_df["rel20"].clip(-.25,.25).fillna(0)
-    vz=latest_df["volume_z"].clip(-3,3).fillna(0)
-    vol=latest_df["vol20"].clip(0,.12).fillna(.04)
-    trend=latest_df["ema20"].clip(-.20,.20).fillna(0)
-    ensemble=(.50*latest_df["probability_1d"]+.30*latest_df["probability_3d"]+.20*latest_df["probability_5d"])
-    latest_df["probability"]=latest_df["probability_1d"]
-    latest_df["score"]=100*(0.68*ensemble + 0.12*((rel+.25)/.5) + 0.08*((vz+3)/6) + 0.08*((trend+.20)/.4) + 0.04*(1-(vol/.12)))
-    all_scores=latest_df.sort_values("score",ascending=False).reset_index(drop=True)
-    top12=all_scores.head(12).copy().reset_index(drop=True)
+    if not data:
+        raise RuntimeError("Yeterli BIST hisse verisi alınamadı")
+    panel,columns=model_panel(data,bench,features)
+    as_of=len(bench)-1
+    latest=panel[panel.session==as_of]
+    if len(latest)<12:
+        raise RuntimeError("Son tamamlanmış seansta 12 geçerli aday bulunamadı")
+    rankers=fit_rankers(panel,columns,as_of)
+    all_scores=rank(latest,columns,rankers).reset_index(drop=True)
+    top12=all_scores.head(12).copy()
 
     bret20=float(bench.close.pct_change(20).iloc[-1]) if len(bench)>21 else 0
     bret1=float(bench.close.pct_change(1).iloc[-1]) if len(bench)>1 else 0
     blast=float(bench.close.iloc[-1])
     bx=features(bench,None); bz=bx.copy()
-    by=(bench.close.shift(-1)/bench.close-1>0).astype(int); bz["target"]=by; bz=bz.dropna()
+    idx_return=bench.close.shift(-1)/bench.close-1
+    bz["target"]=(idx_return>0).where(idx_return.notna())
+    bz=bz.dropna()
+    bz["target"]=bz.target.astype(int)
     idx_prob=None; idx_bal=None
     try:
-        cut=max(120,int(len(bz)*0.80)); itr=bz.iloc[:cut]; iva=bz.iloc[cut:]
+        cut=max(120,int(len(bz)*0.80)); itr=bz.iloc[:cut-1]; iva=bz.iloc[cut:]
         im=LGBMClassifier(n_estimators=240,learning_rate=.035,num_leaves=23,min_child_samples=35,
             subsample=.9,subsample_freq=1,colsample_bytree=.85,reg_alpha=.1,reg_lambda=.4,
             class_weight="balanced",random_state=7,n_jobs=2,verbosity=-1)
@@ -199,12 +186,52 @@ def train_and_rank():
         im.fit(bz[icols],bz.target)
         idx_prob=float(im.predict_proba(bx.dropna().iloc[[-1]][icols])[:,1][0])
     except Exception: pass
-    regime="BULLISH" if bret20>.03 else "BEARISH" if bret20<-.03 else "NEUTRAL"
-    meta={"auc":metrics[1]["auc"],"balanced_accuracy":metrics[1]["balanced_accuracy"],"universe_count":len(data),
-          "market_regime":regime,"xu100_return20":bret20,"xu100_last":blast,"xu100_return1":bret1,
-          "xu100_up_probability":idx_prob,"xu100_model_balanced_accuracy":idx_bal,
-          "horizon_metrics":metrics}
-    return top12,all_scores,meta
+    meta={"universe_count":len(latest),"market_regime":regime(bret20),
+          "xu100_return20":bret20,"xu100_last":blast,"xu100_return1":bret1,
+          "xu100_up_probability":idx_prob,"xu100_model_balanced_accuracy":idx_bal}
+    context=(panel,columns,bench,rankers)
+    return top12,all_scores,meta,context
+
+
+def update_backtest(scan_date, context, force):
+    global BACKTEST_ERROR
+    panel,columns,bench,rankers=context
+    with closing(db()) as con:
+        cached=con.execute("SELECT payload FROM vast2_backtest WHERE signal_date=?",(scan_date,)).fetchone()
+    if cached and not force:
+        report=json.loads(cached["payload"])
+    else:
+        report=evaluate(panel,columns,bench)
+        report["signal_date"]=scan_date
+        report["eligible_symbols"]=len(UNIVERSE)
+        report["history_symbols"]=int(panel.symbol.nunique())
+    report["latest_symbols"]=int((panel.session==len(bench)-1).sum())
+    report["model_health"]["active_baseline_weights"]={h:weight for h,(_,weight) in rankers.items()}
+    model=report["model_health"]["out_of_sample"]["VaST"]
+    with closing(db()) as con, con:
+        con.execute("INSERT OR REPLACE INTO vast2_backtest VALUES(1,?,?)",
+                    (scan_date,json.dumps(report,allow_nan=False)))
+        con.execute("UPDATE scans SET model_auc=?,balanced_accuracy=? WHERE scan_date=?",
+                    (model["auc"],model["balanced_accuracy"],scan_date))
+    BACKTEST_ERROR=None
+    print("VAST_BACKTEST_READY",scan_date,report["sessions"],len(report["folds"]),flush=True)
+
+
+def backtest_payload():
+    con=db()
+    try:
+        snapshot=con.execute("SELECT payload FROM vast2_backtest WHERE id=1").fetchone()
+        latest=con.execute("SELECT MAX(scan_date) FROM scans").fetchone()[0]
+    finally:
+        con.close()
+    report=json.loads(snapshot["payload"]) if snapshot else None
+    status="warming"
+    if report:
+        status="ready" if report["signal_date"]==latest and not BACKTEST_ERROR else "stale"
+    elif BACKTEST_ERROR:
+        status="unavailable"
+    return {"status":status,"refreshing":SCAN_RUNNING,"report":report}
+
 
 def settle_previous(latest_date):
     con=db(); rows=con.execute("SELECT * FROM picks WHERE settled=0 AND scan_date<?",(latest_date,)).fetchall()
@@ -223,12 +250,12 @@ def settle_previous(latest_date):
     con.commit(); con.close()
 
 def run_scan(force=False):
-    global SCAN_RUNNING,LAST_SCAN
+    global SCAN_RUNNING,LAST_SCAN,BACKTEST_ERROR
     with SCAN_LOCK:
         if SCAN_RUNNING: return
         SCAN_RUNNING=True
     try:
-        picks,all_scores,meta=train_and_rank()
+        picks,all_scores,meta,context=train_and_rank()
         scan_date=str(picks.date.iloc[0])
         settle_previous(scan_date)
         con=db()
@@ -249,11 +276,13 @@ def run_scan(force=False):
             except Exception: pass
         con.execute("""INSERT OR REPLACE INTO scans(scan_date,created_at,model_auc,balanced_accuracy,universe_count,market_regime,xu100_return20,xu100_last,xu100_return1,xu100_up_probability,xu100_model_balanced_accuracy)
                      VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                    (scan_date,int(time.time()),meta["auc"],meta["balanced_accuracy"],meta["universe_count"],meta["market_regime"],meta["xu100_return20"],
+                    (scan_date,int(time.time()),None,None,meta["universe_count"],meta["market_regime"],meta["xu100_return20"],
                      meta["xu100_last"],meta["xu100_return1"],meta["xu100_up_probability"],meta["xu100_model_balanced_accuracy"]))
         con.commit(); con.close(); LAST_SCAN=scan_date
         print("VAST_SCAN_READY",scan_date,meta,flush=True)
+        update_backtest(scan_date,context,force)
     except Exception as e:
+        BACKTEST_ERROR=True
         print("VAST_SCAN_ERROR",type(e).__name__,str(e),flush=True)
     finally:
         SCAN_RUNNING=False
@@ -264,7 +293,9 @@ def scheduler_loop():
             now=datetime.now(IST)
             con=db(); last=con.execute("SELECT scan_date FROM scans ORDER BY scan_date DESC LIMIT 1").fetchone(); con.close()
             today=now.date().isoformat()
-            if now.weekday()<5 and now.hour>=18 and (not last or last["scan_date"]!=today):
+            if now.weekday()<5 and now.hour*60+now.minute>=18*60+15 and (
+                not last or last["scan_date"]!=today or BACKTEST_ERROR
+            ):
                 run_scan()
         except Exception as e: print("SCHEDULER_ERROR",e,flush=True)
         time.sleep(600)
@@ -412,6 +443,9 @@ def home(): return FileResponse(ROOT/"bist_index.html")
 
 @app.get("/api/dashboard")
 def dashboard(): return dashboard_payload()
+
+@app.get("/api/backtest")
+def backtest(): return backtest_payload()
 
 @app.post("/api/scan")
 def rescan():
